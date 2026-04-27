@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--category", help="Filter tasks by category inside an archive")
     run.add_argument("--task-id", action="append", help="Run only the specified task id; can be passed multiple times")
     run.add_argument("--model", help="Override model.id")
-    run.add_argument("--max-tokens", type=int, help="Override model.max_tokens and Pi maxTokens metadata")
+    run.add_argument("--max-tokens", type=int, help="Override model.max_tokens and harness model metadata")
     run.add_argument("--thinking", choices=["off", "minimal", "low", "medium", "high", "xhigh", "max"], help="Override thinking setting")
     run.add_argument("--output-dir", type=Path, help="Override recorder.output_dir")
     run.add_argument("--concurrency", type=int, help="Override run.concurrency")

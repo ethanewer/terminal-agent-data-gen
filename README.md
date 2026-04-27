@@ -9,7 +9,7 @@ The default config uses:
 - dataset archive: `skill_based/easy.tar.gz`
 - model: `deepseek-v4-flash`
 - thinking: enabled, `high`
-- harness: Pi CLI, `@mariozechner/pi-coding-agent@0.70.2`
+- harness: local Python Pi-compatible agent, matching Pi `0.70.2`
 - first-run task limit: `3`
 
 ## Quick Start
@@ -23,7 +23,7 @@ uv run terminal-agent-data-gen run --config configs/smoke.toml --limit 1
 ```
 
 Use `--dry-run` to download/select/extract tasks and write manifests without
-launching Pi or calling DeepSeek.
+launching the harness or calling DeepSeek.
 
 ## Configuration
 
@@ -45,8 +45,9 @@ Important config sections:
 - `dataset`: Hugging Face repo, archive path, category filter, task IDs, limit.
 - `model`: provider, model id, API key env var, thinking enabled/disabled,
   reasoning effort, pricing metadata.
-- `agent`: harness kind, Pi package/version, system prompt overrides, append
-  prompts, allowed tools, extensions, skills, prompt templates, extra Pi args.
+- `agent`: harness kind, Pi compatibility version, system prompt overrides,
+  append prompts, allowed tools, extensions, skills, prompt templates, and
+  legacy command/argument metadata.
 - `recorder`: local proxy bind address and output directory.
 - `run`: env file, prompt template, concurrency, rollouts per task, verification,
   stop-on-error behavior.
@@ -63,11 +64,20 @@ Useful CLI overrides:
 
 ## How Recording Works
 
-Pi is configured with a per-rollout `PI_CODING_AGENT_DIR/models.json` that
-overrides the built-in `deepseek` provider `baseUrl` to the local recorder proxy.
-Pi still uses its built-in DeepSeek model compatibility, including DeepSeek V4
-thinking fields and reasoning effort mapping, but every API call goes through the
-recorder before being forwarded to DeepSeek.
+The default `pi` harness is a self-contained Python reimplementation of the
+Pi `0.70.2` coding agent surface. It sends OpenAI-compatible non-streaming chat
+completion requests to the local recorder proxy, then the recorder forwards them
+to DeepSeek.
+
+The Python harness mirrors Pi's model-facing default system prompt, built-in
+tool schemas/descriptions, tool-result message format, DeepSeek V4 thinking
+fields, reasoning-effort mapping, and compaction prompts. It writes a
+per-rollout `PI_CODING_AGENT_DIR/models.json` as compatibility metadata, but it
+does not invoke `npx`, npm, or the Pi JavaScript package.
+
+For DeepSeek thinking-mode tool use, assistant `reasoning_content` is preserved
+and replayed through tool-call subturns, matching DeepSeek's required
+multi-turn tool-call pattern.
 
 Each run writes:
 
@@ -77,18 +87,26 @@ Each run writes:
   JSON plus raw request bytes and raw non-stream response bytes as base64.
 - `rollouts.jsonl`: one record per task rollout with `model`, `agent`,
   `task`, `harness`, optional `verification`, `conversations`, and
-  `non_chat_api_calls`.
-- `harness/<task_id>/`: Pi event stream, stderr, sessions, and Pi model config.
+  `non_chat_api_calls`. The `agent` object includes the resolved system prompt
+  and resolved tool definitions for the rollout.
+- `harness/<task_id>/`: Pi-compatible event stream, stderr, sessions, child
+  input, and model compatibility config.
 
 `conversations` is a list. A new conversation starts when the recorder sees a
 non-append-only chat prefix, which captures compaction and branch-like changes.
-The exact request bytes are saved for each API call, and parsed JSON is retained
-for easy inspection of `messages` and `tools`. Non-stream API responses include
-the same raw-byte base64 and hash fields; streaming responses keep exact
-`chunks_base64` in order.
+Each conversation stores the latest exact `messages` and `tools` arrays passed
+to the chat API for that conversation. The exact request bytes are saved for
+each API call, and parsed JSON is retained for easy inspection. Non-stream API
+responses include the same raw-byte base64 and hash fields; streaming responses
+keep exact `chunks_base64` in order.
 
-Credentials are never written; auth headers are redacted and Pi receives only a
-dummy key for the local recorder.
+Credentials are never written; auth headers are redacted and the harness
+receives only a dummy key for the local recorder.
+
+JavaScript Pi extension files are preserved in agent metadata but are not
+executed by the default Python harness. Use `allowed_tools`, `system_prompt`,
+and `append_system_prompt` for the currently supported rollout customization
+surface, or add another harness implementation under `terminal_agent_data_gen/harnesses/`.
 
 DeepSeek pricing metadata is copied from the official model details page and is
 for analysis only; re-check current pricing before cost-sensitive runs.
@@ -99,10 +117,25 @@ Text challenge data is left unchanged.
 
 ## Concurrency Research
 
-These measurements were taken on this machine with the default Pi harness,
-`deepseek-v4-flash`, thinking `high`, and file-operation tasks from
+These measurements were taken on this machine with the previous npm-backed Pi
+CLI harness, `deepseek-v4-flash`, thinking `high`, and file-operation tasks from
 `skill_based/mixed/file_operations.tar.gz`. The harness timeout was the default
 `1800` seconds unless explicitly stopped after a setting was already dirty.
+Treat the exact concurrency numbers as historical for that rollout stack; rerun
+the probe before relying on exact limits for the Python harness.
+
+Python Pi-compatible harness validation, using the same three task IDs as the
+previous 128-concurrency baseline (`file_operations_task_0163`,
+`file_operations_task_0873`, `file_operations_task_0289`), 43 rollouts per task,
+verification enabled, and concurrency `128`:
+
+- Harness results: 129/129 success.
+- API transport: 2721/2721 chat calls returned HTTP 200.
+- Verifier pass rate: 115/129 passed, 14/129 failed (89.15%).
+- Previous npm-backed Pi baseline on the same task mix: 112/129 passed
+  (86.82%).
+- DeepSeek thinking/tool replay check: 31,597 assistant tool-call messages were
+  replayed in recorded requests; none were missing `reasoning_content`.
 
 Current machine snapshot:
 
@@ -120,8 +153,8 @@ Summary:
   failures recorded as HTTP `599` with `ReadError('')`.
 - Tiny direct API-only probes did not find a DeepSeek account-side concurrency
   cap through `512` simultaneous small requests. The practical limit here is
-  the full rollout stack: Pi processes, local recorder proxies, streaming
-  forwarding, disk I/O, and DeepSeek responses under long high-thinking tasks.
+  the full rollout stack: agent processes, local recorder proxies, forwarding,
+  disk I/O, and DeepSeek responses under long high-thinking tasks.
 - Verifier pass rate should not be used as the primary concurrency limit signal.
   Up to `128`, transport was clean and verifier failures looked like stochastic
   model/agent solution-quality variance. At `160+`, API/recorder errors can
@@ -153,7 +186,7 @@ Recommended settings:
 
 Operational notes:
 
-- Pi event streams are capped per rollout, but full API request/response
+- Harness event streams are capped per rollout, but full API request/response
   recording still creates large artifacts. The concurrency stress runs consumed
   about 100 GiB under `runs/concurrency_rollouts`.
 - Keep an eye on `df -h .` before launching large batches. This workspace had

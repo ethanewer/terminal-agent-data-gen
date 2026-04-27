@@ -15,7 +15,6 @@ reasoning_effort = "high"
 [agent]
 kind = "pi"
 provider = "deepseek"
-package = "@mariozechner/pi-coding-agent"
 version = "0.70.2"
 mode = "json"
 context_files = false

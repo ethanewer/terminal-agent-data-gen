@@ -32,6 +32,12 @@ def test_recorder_splits_conversations_on_prefix_change(tmp_path: Path) -> None:
     assert record["conversations"][1]["boundary_reason"] == "chat-prefix-change"
     assert len(record["conversations"][0]["api_calls"]) == 2
     assert len(record["conversations"][1]["api_calls"]) == 1
+    assert record["conversations"][0]["messages"] == [
+        {"role": "user", "content": "one"},
+        {"role": "assistant", "content": "two"},
+    ]
+    assert record["conversations"][0]["tools"] == [{"type": "function", "function": {"name": "read"}}]
+    assert record["conversations"][1]["messages"] == [{"role": "user", "content": "compacted"}]
 
 
 def test_recorder_keeps_non_chat_calls_outside_conversations(tmp_path: Path) -> None:
@@ -111,6 +117,8 @@ def test_recorder_proxy_forwards_and_records_chat_body(tmp_path: Path, monkeypat
     assert seen["authorization"] == "Bearer real-key"
     assert json.loads(seen["body"]) == request_body
     recorded = rollout["conversations"][0]["api_calls"][0]
+    assert rollout["conversations"][0]["messages"] == request_body["messages"]
+    assert rollout["conversations"][0]["tools"] == request_body["tools"]
     assert recorded["request"]["headers"]["authorization"] == "<redacted>"
     assert recorded["request"]["body_json"] == request_body
     assert base64.b64decode(recorded["request"]["body_base64"]).decode("utf-8") == seen["body"]

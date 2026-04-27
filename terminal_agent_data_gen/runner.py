@@ -89,6 +89,7 @@ def _run_one_task(run_id: str, run_dir: Path, config: AppConfig, store: Recorder
     agent_metadata = {
         **config.agent_metadata(),
         **harness.metadata(),
+        **harness.rollout_metadata(task, config, rollout_dir),
     }
     store.begin_rollout(
         rollout_id=rollout_id,

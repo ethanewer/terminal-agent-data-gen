@@ -114,7 +114,7 @@ class RecorderStore:
         messages = body.get("messages") if isinstance(body, dict) and isinstance(body.get("messages"), list) else None
         conversations = active["conversations"]
         if not conversations:
-            conversation = self._new_conversation("initial", messages)
+            conversation = self._new_conversation("initial", body, messages)
             conversations.append(conversation)
             active["_last_messages"] = copy.deepcopy(messages)
             return conversation
@@ -123,19 +123,31 @@ class RecorderStore:
         if messages is None or _messages_are_prefix(last_messages, messages):
             conversation = conversations[-1]
         else:
-            conversation = self._new_conversation("chat-prefix-change", messages)
+            conversation = self._new_conversation("chat-prefix-change", body, messages)
             conversations.append(conversation)
+        self._update_conversation_chat_state(conversation, body, messages)
         active["_last_messages"] = copy.deepcopy(messages)
         return conversation
 
-    def _new_conversation(self, reason: str, messages: list[Any] | None) -> dict[str, Any]:
-        return {
+    def _new_conversation(self, reason: str, body: Any, messages: list[Any] | None) -> dict[str, Any]:
+        conversation = {
             "conversation_id": str(uuid.uuid4()),
             "started_at": utc_now(),
             "boundary_reason": reason,
             "prefix_fingerprint": json_sha256(messages or []),
+            "messages": [],
+            "tools": None,
             "api_calls": [],
         }
+        self._update_conversation_chat_state(conversation, body, messages)
+        return conversation
+
+    def _update_conversation_chat_state(self, conversation: dict[str, Any], body: Any, messages: list[Any] | None) -> None:
+        conversation["messages"] = copy.deepcopy(messages or [])
+        if isinstance(body, dict):
+            tools = body.get("tools")
+            if isinstance(tools, list):
+                conversation["tools"] = copy.deepcopy(tools)
 
 
 def _messages_are_prefix(previous: list[Any] | None, current: list[Any] | None) -> bool:

@@ -71,9 +71,9 @@ class ModelConfig:
 class AgentConfig:
     kind: str = "pi"
     provider: str = "deepseek"
-    package: str = "@mariozechner/pi-coding-agent"
+    package: str | None = None
     version: str = "0.70.2"
-    command: list[str] = field(default_factory=lambda: ["npx", "-y"])
+    command: list[str] = field(default_factory=list)
     mode: str = "json"
     allowed_tools: list[str] | None = None
     system_prompt: str | None = None
