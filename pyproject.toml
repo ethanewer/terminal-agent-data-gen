@@ -1,0 +1,29 @@
+[project]
+name = "terminal-agent-data-gen"
+version = "0.1.0"
+description = "Terminal-agent synthetic data generation with a recording API proxy"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.28.1",
+    "starlette>=0.47.0",
+    "tomli>=2.0.2; python_version < '3.11'",
+    "uvicorn>=0.34.0",
+]
+
+[project.scripts]
+terminal-agent-data-gen = "terminal_agent_data_gen.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+norecursedirs = [".cache", ".venv", "runs"]

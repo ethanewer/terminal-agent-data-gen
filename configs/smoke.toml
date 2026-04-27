@@ -1,0 +1,33 @@
+[dataset]
+repo_id = "nvidia/Nemotron-Terminal-Synthetic-Tasks"
+archive_path = "skill_based/easy.tar.gz"
+task_limit = 3
+shuffle = false
+
+[model]
+provider = "deepseek"
+id = "deepseek-v4-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+thinking_enabled = true
+reasoning_effort = "high"
+
+[agent]
+kind = "pi"
+provider = "deepseek"
+package = "@mariozechner/pi-coding-agent"
+version = "0.70.2"
+mode = "json"
+context_files = false
+timeout_seconds = 1800
+
+[recorder]
+host = "127.0.0.1"
+port = 0
+output_dir = "runs"
+
+[run]
+env_file = "../.env"
+concurrency = 1
+verify = false
+stop_on_error = false

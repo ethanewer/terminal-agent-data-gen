@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from .config import apply_model_defaults, load_config
+from .runner import run_generation
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Generate terminal-agent rollout data through a recording API proxy.")
+    subparsers = parser.add_subparsers(dest="command")
+
+    run = subparsers.add_parser("run", help="Run synthetic terminal-agent rollouts")
+    run.add_argument("--config", type=Path, help="Path to TOML or JSON config")
+    run.add_argument("--limit", type=int, help="Override dataset.task_limit")
+    run.add_argument("--archive", help="Override dataset.archive_path, for example skill_based/mixed/debugging.tar.gz")
+    run.add_argument("--category", help="Filter tasks by category inside an archive")
+    run.add_argument("--task-id", action="append", help="Run only the specified task id; can be passed multiple times")
+    run.add_argument("--model", help="Override model.id")
+    run.add_argument("--max-tokens", type=int, help="Override model.max_tokens and Pi maxTokens metadata")
+    run.add_argument("--thinking", choices=["off", "minimal", "low", "medium", "high", "xhigh", "max"], help="Override thinking setting")
+    run.add_argument("--output-dir", type=Path, help="Override recorder.output_dir")
+    run.add_argument("--concurrency", type=int, help="Override run.concurrency")
+    run.add_argument("--rollouts-per-task", type=int, help="Repeat each selected dataset task this many times")
+    run.add_argument("--timeout-seconds", type=int, help="Override per-rollout harness timeout")
+    run.add_argument("--verify", action="store_true", help="Run task verifier after each rollout")
+    run.add_argument("--no-verify", action="store_true", help="Skip task verifier after each rollout")
+    run.add_argument("--dry-run", action="store_true", help="Prepare tasks and metadata without calling the harness/API")
+
+    inspect = subparsers.add_parser("inspect-config", help="Print the resolved config")
+    inspect.add_argument("--config", type=Path, help="Path to TOML or JSON config")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        args.command = "run"
+
+    config = load_config(getattr(args, "config", None))
+    if getattr(args, "limit", None) is not None:
+        config.dataset.task_limit = args.limit
+    if getattr(args, "archive", None):
+        config.dataset.archive_path = args.archive
+    if getattr(args, "category", None):
+        config.dataset.category = args.category
+    if getattr(args, "task_id", None):
+        config.dataset.task_ids = args.task_id
+    if getattr(args, "model", None):
+        config.model.id = args.model
+        apply_model_defaults(config.model)
+    if getattr(args, "max_tokens", None) is not None:
+        config.model.max_tokens = args.max_tokens
+    if getattr(args, "thinking", None):
+        if args.thinking == "off":
+            config.model.thinking_enabled = False
+        else:
+            config.model.thinking_enabled = True
+            config.model.reasoning_effort = args.thinking
+    if getattr(args, "output_dir", None):
+        config.recorder.output_dir = str(args.output_dir)
+    if getattr(args, "concurrency", None) is not None:
+        config.run.concurrency = args.concurrency
+    if getattr(args, "rollouts_per_task", None) is not None:
+        config.run.rollouts_per_task = args.rollouts_per_task
+    if getattr(args, "timeout_seconds", None) is not None:
+        config.agent.timeout_seconds = args.timeout_seconds
+    if getattr(args, "verify", False):
+        config.run.verify = True
+    if getattr(args, "no_verify", False):
+        config.run.verify = False
+
+    if args.command == "inspect-config":
+        print(json.dumps(config.to_dict(), indent=2, sort_keys=True))
+        return
+    if args.command == "run":
+        run_dir = run_generation(config, dry_run=args.dry_run)
+        print(run_dir)
+        return
+    parser.error(f"Unknown command: {args.command}")
