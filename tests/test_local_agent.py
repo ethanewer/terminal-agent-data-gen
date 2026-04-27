@@ -1,0 +1,289 @@
+from pathlib import Path
+
+from terminal_agent_data_gen.config import AppConfig
+from terminal_agent_data_gen.dataset import TaskSpec
+from terminal_agent_data_gen.harnesses.agent_specs import Agent
+from terminal_agent_data_gen.harnesses.agent_messages import serialize_conversation
+from terminal_agent_data_gen.harnesses.agent_tools import Bash, Read, create_all_tools
+from terminal_agent_data_gen.harnesses.local_agent import LocalAgentHarness, LocalAgentRuntime
+
+
+def test_agent_command_uses_local_python_child(tmp_path: Path) -> None:
+    command = LocalAgentHarness()._build_command(tmp_path / "input.json")
+
+    assert command[1] == "-m"
+    assert command[2] == "terminal_agent_data_gen.harnesses.local_agent"
+    assert "--child" in command
+    assert "npx" not in command
+
+
+def test_agent_models_json_points_provider_to_recorder(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    agent_dir = tmp_path / "agent"
+
+    LocalAgentHarness()._write_models_json(config, "http://127.0.0.1:9999", agent_dir)
+
+    data = (agent_dir / "models.json").read_text(encoding="utf-8")
+    assert data.count("http://127.0.0.1:9999") == 1
+    assert "TERMINAL_AGENT_RECORDER_API_KEY" in data
+    assert '"maxTokens": 384000' in data
+    assert '"thinkingFormat": "deepseek"' in data
+
+
+def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    task = _task(tmp_path)
+
+    metadata = LocalAgentHarness().rollout_metadata(task, config, tmp_path / "rollout")
+
+    assert metadata["tool_names_resolved"] == ["read", "bash", "edit", "write"]
+    assert metadata["definition"]["name"] == "default-terminal-agent"
+    assert [tool["tool_name"] or tool["type"] for tool in metadata["definition"]["tools"]] == ["read", "bash", "edit", "write"]
+    assert [tool["function"]["name"] for tool in metadata["tools_resolved"]] == ["read", "bash", "edit", "write"]
+    assert "You are an expert coding assistant operating inside pi" in metadata["system_prompt_resolved"]
+
+
+def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.model.thinking_enabled = True
+    config.model.reasoning_effort = "xhigh"
+    task = _task(tmp_path)
+    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    try:
+        payload = agent._build_chat_payload(
+            [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
+            agent.system_prompt,
+            agent.tools,
+        )
+    finally:
+        agent.close()
+
+    assert payload["model"] == "deepseek-v4-flash"
+    assert payload["stream"] is False
+    assert payload["store"] is False
+    assert payload["max_completion_tokens"] == 32000
+    assert payload["thinking"] == {"type": "enabled"}
+    assert payload["reasoning_effort"] == "max"
+    assert payload["messages"][0]["role"] == "system"
+    assert "You are an expert coding assistant operating inside pi" in payload["messages"][0]["content"]
+    assert [tool["function"]["name"] for tool in payload["tools"]] == ["read", "bash", "edit", "write"]
+    assert payload["tools"][0]["function"]["description"].startswith("Read the contents of a file.")
+
+
+def test_agent_allowed_tools_change_prompt_and_tool_list(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.agent.allowed_tools = ["read", "grep", "find", "ls"]
+    task = _task(tmp_path)
+    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    try:
+        payload = agent._build_chat_payload(
+            [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
+            agent.system_prompt,
+            agent.tools,
+        )
+    finally:
+        agent.close()
+
+    assert [tool["function"]["name"] for tool in payload["tools"]] == ["read", "grep", "find", "ls"]
+    system = payload["messages"][0]["content"]
+    assert "- grep: Search file contents for patterns (respects .gitignore)" in system
+    assert "Prefer grep/find/ls tools over bash" not in system
+
+
+def test_agent_definition_customizes_prompt_tools_and_descriptions(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.agent.system_prompt = "Custom terminal agent prompt."
+    config.agent.allowed_tools = ["read"]
+    config.agent.tool_descriptions = {"read": "Custom read tool description."}
+    config.agent.tool_parameter_descriptions = {"read": {"path": "Custom read path description."}}
+    task = _task(tmp_path)
+    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    try:
+        payload = agent._build_chat_payload(
+            [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
+            agent.system_prompt,
+            agent.tools,
+        )
+    finally:
+        agent.close()
+
+    assert [tool["function"]["name"] for tool in payload["tools"]] == ["read"]
+    assert "Custom terminal agent prompt." in payload["messages"][0]["content"]
+    assert "You are an expert coding assistant operating inside pi" not in payload["messages"][0]["content"]
+    read_tool = payload["tools"][0]["function"]
+    assert read_tool["description"] == "Custom read tool description."
+    assert read_tool["parameters"]["properties"]["path"]["description"] == "Custom read path description."
+
+
+def test_config_can_customize_tool_name(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.agent.allowed_tools = ["bash"]
+    config.agent.tool_names = {"bash": "shell"}
+    config.agent.tool_parameter_descriptions = {"bash": {"command": "Custom command description."}}
+    task = _task(tmp_path)
+    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    try:
+        payload = agent._build_chat_payload(
+            [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
+            agent.system_prompt,
+            agent.tools,
+        )
+    finally:
+        agent.close()
+
+    assert [tool["function"]["name"] for tool in payload["tools"]] == ["shell"]
+    assert payload["tools"][0]["function"]["parameters"]["properties"]["command"]["description"] == "Custom command description."
+
+
+def test_agent_can_be_defined_with_tool_classes_and_custom_names(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    task = _task(tmp_path)
+    definition = Agent(
+        system_prompt="Class-defined agent prompt.",
+        tools=[
+            Bash(
+                tool_name="shell",
+                tool_description="Custom shell tool description.",
+                command_description="Custom command description.",
+                timeout_description="Custom timeout description.",
+            ),
+            Read(
+                tool_name="inspect",
+                tool_description="Custom inspect tool description.",
+                path_description="Custom inspect path description.",
+                offset_description="Custom offset description.",
+                limit_description="Custom limit description.",
+            ),
+        ],
+    )
+    agent = LocalAgentRuntime(
+        task,
+        config,
+        "http://127.0.0.1:9",
+        tmp_path / "agent",
+        tmp_path / "sessions",
+        definition=definition,
+    )
+    try:
+        payload = agent._build_chat_payload(
+            [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
+            agent.system_prompt,
+            agent.tools,
+        )
+    finally:
+        agent.close()
+
+    assert [tool["function"]["name"] for tool in payload["tools"]] == ["shell", "inspect"]
+    assert "Class-defined agent prompt." in payload["messages"][0]["content"]
+    shell_tool = payload["tools"][0]["function"]
+    assert shell_tool["description"] == "Custom shell tool description."
+    assert shell_tool["parameters"]["properties"]["command"]["description"] == "Custom command description."
+    assert shell_tool["parameters"]["properties"]["timeout"]["description"] == "Custom timeout description."
+    inspect_tool = payload["tools"][1]["function"]
+    assert inspect_tool["description"] == "Custom inspect tool description."
+    assert inspect_tool["parameters"]["properties"]["path"]["description"] == "Custom inspect path description."
+
+
+def test_agent_replays_reasoning_content_for_deepseek_tool_calls(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    task = _task(tmp_path)
+    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    try:
+        payload = agent._build_chat_payload(
+            [
+                {"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "reason before tool", "thinkingSignature": "reasoning_content"},
+                        {
+                            "type": "toolCall",
+                            "id": "call_1",
+                            "name": "bash",
+                            "arguments": {"command": "pwd"},
+                        },
+                    ],
+                    "api": "openai-completions",
+                    "provider": "deepseek",
+                    "model": "deepseek-v4-flash",
+                    "stopReason": "toolUse",
+                    "timestamp": 2,
+                },
+                {
+                    "role": "toolResult",
+                    "toolCallId": "call_1",
+                    "toolName": "bash",
+                    "content": [{"type": "text", "text": "/tmp"}],
+                    "isError": False,
+                    "timestamp": 3,
+                },
+            ],
+            agent.system_prompt,
+            agent.tools,
+        )
+    finally:
+        agent.close()
+
+    assistant_message = next(message for message in payload["messages"] if message["role"] == "assistant")
+    assert assistant_message["reasoning_content"] == "reason before tool"
+    assert assistant_message["tool_calls"][0]["id"] == "call_1"
+
+
+def test_agent_tools_execute_with_default_result_text(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    tools = create_all_tools(workspace)
+
+    write_result = tools["write"].execute({"path": "a.txt", "content": "one\ntwo\n"})
+    assert write_result["content"][0]["text"] == "Successfully wrote 8 bytes to a.txt"
+
+    read_result = tools["read"].execute({"path": "a.txt"})
+    assert read_result["content"][0]["text"] == "one\ntwo\n"
+
+    edit_result = tools["edit"].execute({"path": "a.txt", "edits": [{"oldText": "two", "newText": "three"}]})
+    assert edit_result["content"][0]["text"] == "Successfully replaced 1 block(s) in a.txt."
+    assert (workspace / "a.txt").read_text(encoding="utf-8") == "one\nthree\n"
+
+
+def test_agent_compaction_serializer_matches_default_format() -> None:
+    text = serialize_conversation(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "first"},
+                    {"type": "thinking", "thinking": "second"},
+                    {"type": "toolCall", "name": "write", "arguments": {"path": "x.json", "content": {"a": 1}}},
+                ],
+            },
+            {
+                "role": "toolResult",
+                "content": [{"type": "text", "text": "one"}, {"type": "text", "text": "two"}],
+            },
+        ]
+    )
+
+    assert "[Assistant thinking]: first\nsecond" in text
+    assert 'write(path="x.json", content={"a":1})' in text
+    assert "[Tool result]: onetwo" in text
+
+
+def _task(tmp_path: Path) -> TaskSpec:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    return TaskSpec(
+        task_id="task",
+        instance_id="task",
+        rollout_index=1,
+        category="cat",
+        archive_path="archive",
+        archive_member_dir="dir",
+        source_dir=tmp_path / "source",
+        workspace_dir=workspace,
+        instruction="do it",
+        task_toml={},
+        source_files=[],
+        workspace_files=[],
+        skipped_source_dirs=[],
+        prompt="do it",
+    )

@@ -13,7 +13,7 @@ thinking_enabled = true
 reasoning_effort = "high"
 
 [agent]
-kind = "pi"
+kind = "local"
 provider = "deepseek"
 version = "0.70.2"
 mode = "json"

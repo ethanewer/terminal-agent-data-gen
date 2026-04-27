@@ -13,7 +13,7 @@ from terminal_agent_data_gen.recorder import RecorderStore
 
 def test_recorder_splits_conversations_on_prefix_change(tmp_path: Path) -> None:
     store = RecorderStore(tmp_path)
-    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "pi"})
+    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "local"})
 
     store.record_call(_call([{"role": "user", "content": "one"}]))
     store.record_call(
@@ -42,7 +42,7 @@ def test_recorder_splits_conversations_on_prefix_change(tmp_path: Path) -> None:
 
 def test_recorder_keeps_non_chat_calls_outside_conversations(tmp_path: Path) -> None:
     store = RecorderStore(tmp_path)
-    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "pi"})
+    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "local"})
 
     store.record_call({"request": {"body_json": None}, "response": {"body": {"object": "list"}}})
     store.record_call(_call([{"role": "user", "content": "one"}]))
@@ -55,7 +55,7 @@ def test_recorder_keeps_non_chat_calls_outside_conversations(tmp_path: Path) -> 
 
 def test_recorder_writes_jsonl(tmp_path: Path) -> None:
     store = RecorderStore(tmp_path)
-    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "pi"})
+    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "local"})
     store.record_call(_call([{"role": "user", "content": "one"}]))
     store.finish_rollout("run-1", {"status": "success"})
 

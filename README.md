@@ -9,7 +9,7 @@ The default config uses:
 - dataset archive: `skill_based/easy.tar.gz`
 - model: `deepseek-v4-flash`
 - thinking: enabled, `high`
-- harness: local Python Pi-compatible agent, matching Pi `0.70.2`
+- harness: local modular Python terminal agent
 - first-run task limit: `3`
 
 ## Quick Start
@@ -45,9 +45,9 @@ Important config sections:
 - `dataset`: Hugging Face repo, archive path, category filter, task IDs, limit.
 - `model`: provider, model id, API key env var, thinking enabled/disabled,
   reasoning effort, pricing metadata.
-- `agent`: harness kind, Pi compatibility version, system prompt overrides,
-  append prompts, allowed tools, extensions, skills, prompt templates, and
-  legacy command/argument metadata.
+- `agent`: harness kind, agent version, system prompt, appended prompts,
+  allowed tools, tool names, tool descriptions, tool parameter descriptions,
+  extensions, and prompt templates.
 - `recorder`: local proxy bind address and output directory.
 - `run`: env file, prompt template, concurrency, rollouts per task, verification,
   stop-on-error behavior.
@@ -64,16 +64,14 @@ Useful CLI overrides:
 
 ## How Recording Works
 
-The default `pi` harness is a self-contained Python reimplementation of the
-Pi `0.70.2` coding agent surface. It sends OpenAI-compatible non-streaming chat
-completion requests to the local recorder proxy, then the recorder forwards them
-to DeepSeek.
+The default `local` harness is a self-contained modular Python terminal agent.
+It sends OpenAI-compatible non-streaming chat completion requests to the local
+recorder proxy, then the recorder forwards them to DeepSeek.
 
-The Python harness mirrors Pi's model-facing default system prompt, built-in
-tool schemas/descriptions, tool-result message format, DeepSeek V4 thinking
-fields, reasoning-effort mapping, and compaction prompts. It writes a
-per-rollout `PI_CODING_AGENT_DIR/models.json` as compatibility metadata, but it
-does not invoke `npx`, npm, or the Pi JavaScript package.
+The default agent definition preserves the previous model-facing behavior:
+system prompt text, built-in tool schemas/descriptions, tool-result message
+format, DeepSeek V4 thinking fields, reasoning-effort mapping, and compaction
+prompts. The harness does not invoke `npx`, npm, or any external agent package.
 
 For DeepSeek thinking-mode tool use, assistant `reasoning_content` is preserved
 and replayed through tool-call subturns, matching DeepSeek's required
@@ -89,8 +87,8 @@ Each run writes:
   `task`, `harness`, optional `verification`, `conversations`, and
   `non_chat_api_calls`. The `agent` object includes the resolved system prompt
   and resolved tool definitions for the rollout.
-- `harness/<task_id>/`: Pi-compatible event stream, stderr, sessions, child
-  input, and model compatibility config.
+- `harness/<task_id>/`: agent event stream, stderr, sessions, child input, and
+  model/provider config.
 
 `conversations` is a list. A new conversation starts when the recorder sees a
 non-append-only chat prefix, which captures compaction and branch-like changes.
@@ -103,10 +101,62 @@ keep exact `chunks_base64` in order.
 Credentials are never written; auth headers are redacted and the harness
 receives only a dummy key for the local recorder.
 
-JavaScript Pi extension files are preserved in agent metadata but are not
-executed by the default Python harness. Use `allowed_tools`, `system_prompt`,
-and `append_system_prompt` for the currently supported rollout customization
-surface, or add another harness implementation under `terminal_agent_data_gen/harnesses/`.
+Agent definitions are class-based internally. By default the agent uses
+`Read()`, `Bash()`, `Edit()`, and `Write()`; optional built-in tools include
+`Grep()`, `Find()`, and `Ls()`. Each tool lives in its own module under
+`terminal_agent_data_gen/harnesses/tools/`.
+
+The model-facing prompt and tool surface can be changed from config without
+editing harness runtime code:
+
+```toml
+[agent]
+name = "default-terminal-agent"
+kind = "local"
+system_prompt = "You are a focused terminal agent."
+allowed_tools = ["read", "bash", "edit", "write"]
+append_system_prompt = ["Prefer minimal changes."]
+
+[agent.tool_names]
+bash = "shell"
+
+[agent.tool_descriptions]
+read = "Read a UTF-8 text file, returning truncated content when needed."
+
+[agent.tool_parameter_descriptions.read]
+path = "Workspace-relative path to inspect."
+```
+
+The same surface can be defined directly in Python:
+
+```python
+from terminal_agent_data_gen.harnesses.agent_specs import Agent
+from terminal_agent_data_gen.harnesses.agent_tools import Bash, Read
+
+agent = Agent(
+    system_prompt="You are a focused terminal agent.",
+    tools=[
+        Bash(
+            tool_name="shell",
+            tool_description="Run a shell command in the workspace.",
+            command_description="Command to execute.",
+            timeout_description="Optional timeout in seconds.",
+        ),
+        Read(
+            tool_name="inspect",
+            tool_description="Read a workspace file.",
+            path_description="Workspace-relative path.",
+            offset_description="First line to read, 1-indexed.",
+            limit_description="Maximum number of lines.",
+        ),
+    ],
+)
+```
+
+Extension and prompt-template paths are preserved in agent metadata. The
+default local harness can load optional project context, but it does not execute
+JavaScript extension files. Add another harness implementation under
+`terminal_agent_data_gen/harnesses/` if you need a different runtime.
 
 DeepSeek pricing metadata is copied from the official model details page and is
 for analysis only; re-check current pricing before cost-sensitive runs.
@@ -124,7 +174,7 @@ CLI harness, `deepseek-v4-flash`, thinking `high`, and file-operation tasks from
 Treat the exact concurrency numbers as historical for that rollout stack; rerun
 the probe before relying on exact limits for the Python harness.
 
-Python Pi-compatible harness validation, using the same three task IDs as the
+Current local Python harness validation, using the same three task IDs as the
 previous 128-concurrency baseline (`file_operations_task_0163`,
 `file_operations_task_0873`, `file_operations_task_0289`), 43 rollouts per task,
 verification enabled, and concurrency `128`:

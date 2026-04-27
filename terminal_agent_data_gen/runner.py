@@ -10,7 +10,7 @@ from typing import Any
 from .config import AppConfig
 from .dataset import TaskSpec, prepare_tasks
 from .harnesses.base import HarnessResult
-from .harnesses.pi import PiHarness
+from .harnesses.local_agent import LocalAgentHarness
 from .recorder import RecorderProxy, RecorderStore
 from .util import monotonic_ms, utc_now, write_json
 
@@ -119,10 +119,10 @@ def _run_one_task(run_id: str, run_dir: Path, config: AppConfig, store: Recorder
     return store.finish_rollout(run_id, harness_result.to_dict(), verification, active_key=rollout_id)
 
 
-def _build_harness(config: AppConfig) -> PiHarness:
-    if config.agent.kind != "pi":
+def _build_harness(config: AppConfig) -> LocalAgentHarness:
+    if config.agent.kind != "local":
         raise ValueError(f"Unsupported harness kind: {config.agent.kind}")
-    return PiHarness()
+    return LocalAgentHarness()
 
 
 def verify_task(task: TaskSpec, rollout_dir: Path) -> dict[str, Any]:
