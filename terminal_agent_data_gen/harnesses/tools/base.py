@@ -13,27 +13,17 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, ClassVar
-
-
-DEFAULT_MAX_LINES = 2000
-DEFAULT_MAX_BYTES = 50 * 1024
-GREP_MAX_LINE_LENGTH = 500
-GREP_DEFAULT_LIMIT = 100
-FIND_DEFAULT_LIMIT = 1000
-LS_DEFAULT_LIMIT = 500
+from typing import Any, Callable
 
 
 @dataclass
-class ToolDefinition:
+class Tool:
+    kind: str
     name: str
-    label: str
     description: str
     parameters: dict[str, Any]
-    execute: Callable[[dict[str, Any]], dict[str, Any]]
     prompt_snippet: str | None = None
     prompt_guidelines: list[str] = field(default_factory=list)
-    prepare_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def api_definition(self) -> dict[str, Any]:
         return {
@@ -48,74 +38,63 @@ class ToolDefinition:
 
 
 @dataclass
-class Tool:
-    """Configurable model-facing wrapper around a built-in terminal tool."""
-
-    tool_name: str | None = None
-    tool_description: str | None = None
-    extra_parameter_descriptions: dict[str, str] = field(default_factory=dict, repr=False)
-
-    default_name: ClassVar[str] = ""
-    parameter_description_fields: ClassVar[dict[str, str]] = {}
+class ToolDefinition:
+    spec: Tool
+    execute: Callable[[dict[str, Any]], dict[str, Any]]
+    prepare_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     @property
-    def resolved_name(self) -> str:
-        return self.tool_name or self.default_name
+    def name(self) -> str:
+        return self.spec.name
 
-    def build(self, cwd: Path) -> ToolDefinition:
-        raise NotImplementedError
+    @property
+    def label(self) -> str:
+        return self.spec.kind
 
-    def parameter_descriptions(self) -> dict[str, str]:
-        descriptions = dict(self.extra_parameter_descriptions)
-        for parameter_path, field_name in self.parameter_description_fields.items():
-            value = getattr(self, field_name, None)
-            if value is not None:
-                descriptions[parameter_path] = value
-        return descriptions
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return self.spec.parameters
 
-    def customize(self, tool: ToolDefinition) -> ToolDefinition:
-        return customize_tool_definition(
-            tool,
-            name=self.resolved_name,
-            description=self.tool_description,
-            parameter_descriptions=self.parameter_descriptions(),
-        )
+    @property
+    def prompt_snippet(self) -> str | None:
+        return self.spec.prompt_snippet
+
+    @property
+    def prompt_guidelines(self) -> list[str]:
+        return self.spec.prompt_guidelines
+
+    def api_definition(self) -> dict[str, Any]:
+        return self.spec.api_definition()
 
 
-def customize_tool_definition(
-    tool: ToolDefinition,
-    *,
-    name: str | None = None,
-    description: str | None = None,
-    parameter_descriptions: dict[str, str] | None = None,
-) -> ToolDefinition:
-    parameters = copy.deepcopy(tool.parameters)
-    for parameter_path, parameter_description in (parameter_descriptions or {}).items():
-        set_parameter_description(parameters, parameter_path, parameter_description)
-    return ToolDefinition(
-        name=name or tool.name,
-        label=tool.label,
-        description=description or tool.description,
-        parameters=parameters,
-        execute=tool.execute,
-        prompt_snippet=tool.prompt_snippet,
-        prompt_guidelines=list(tool.prompt_guidelines),
-        prepare_arguments=tool.prepare_arguments,
+def tool_to_dict(tool: Tool) -> dict[str, Any]:
+    return {
+        "kind": tool.kind,
+        "name": tool.name,
+        "description": tool.description,
+        "parameters": copy.deepcopy(tool.parameters),
+        "prompt_snippet": tool.prompt_snippet,
+        "prompt_guidelines": list(tool.prompt_guidelines),
+    }
+
+
+def tool_from_dict(data: dict[str, Any]) -> Tool:
+    return Tool(
+        kind=data["kind"],
+        name=data["name"],
+        description=data["description"],
+        parameters=copy.deepcopy(data["parameters"]),
+        prompt_snippet=data.get("prompt_snippet"),
+        prompt_guidelines=list(data.get("prompt_guidelines") or []),
     )
 
 
-def set_parameter_description(schema: dict[str, Any], parameter_path: str, description: str) -> None:
-    parts = [part.removesuffix("[]") for part in parameter_path.split(".") if part]
-    node: dict[str, Any] = schema
-    for part in parts:
-        if node.get("type") == "array" and isinstance(node.get("items"), dict):
-            node = node["items"]
-        properties = node.get("properties") if isinstance(node, dict) else None
-        if not isinstance(properties, dict) or part not in properties:
-            return
-        node = properties[part]
-    if isinstance(node, dict):
-        node["description"] = description
+DEFAULT_MAX_LINES = 2000
+DEFAULT_MAX_BYTES = 50 * 1024
+GREP_MAX_LINE_LENGTH = 500
+GREP_DEFAULT_LIMIT = 100
+FIND_DEFAULT_LIMIT = 1000
+LS_DEFAULT_LIMIT = 500
 
 
 def validate_tool_arguments(tool: ToolDefinition, args: dict[str, Any]) -> dict[str, Any]:

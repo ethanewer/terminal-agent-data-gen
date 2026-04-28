@@ -1,20 +1,34 @@
+from importlib import import_module
+
 from .base import HarnessResult
 
 
 def __getattr__(name: str):
-    if name == "LocalAgentHarness":
-        from .local_agent import LocalAgentHarness
-
-        return LocalAgentHarness
-    if name in {"Agent", "Bash", "Edit", "Find", "Grep", "Ls", "Read", "Tool", "Write"}:
-        from . import agent_specs
-        from . import tools
-
-        try:
-            return getattr(agent_specs, name)
-        except AttributeError:
-            return getattr(tools, name)
+    if name in {"Agent", "LocalAgentHarness"}:
+        agent = import_module(".agent", __name__)
+        return getattr(agent, name)
+    if name in {"DefaultAgentHarness", "default"}:
+        default_module = import_module(".default", __name__)
+        return getattr(default_module, name)
+    if name in {"Bash", "Edit", "Find", "Grep", "Ls", "Read", "Tool", "ToolDefinition", "Write"}:
+        tools = import_module(".tools", __name__)
+        return getattr(tools, name)
     raise AttributeError(name)
 
 
-__all__ = ["Agent", "Bash", "Edit", "Find", "Grep", "HarnessResult", "LocalAgentHarness", "Ls", "Read", "Tool", "Write"]
+__all__ = [
+    "Agent",
+    "Bash",
+    "DefaultAgentHarness",
+    "Edit",
+    "Find",
+    "Grep",
+    "HarnessResult",
+    "LocalAgentHarness",
+    "Ls",
+    "Read",
+    "Tool",
+    "ToolDefinition",
+    "Write",
+    "default",
+]

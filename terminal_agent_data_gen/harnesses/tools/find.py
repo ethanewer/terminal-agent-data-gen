@@ -5,41 +5,13 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from .base import DEFAULT_MAX_BYTES, FIND_DEFAULT_LIMIT, Tool, ToolDefinition, format_size, resolve_to_cwd, truncate_head
 
 
-@dataclass
-class Find(Tool):
-    default_name: ClassVar[str] = "find"
-    parameter_description_fields: ClassVar[dict[str, str]] = {
-        "pattern": "pattern_description",
-        "path": "path_description",
-        "limit": "limit_description",
-    }
-
-    pattern_description: str | None = None
-    path_description: str | None = None
-    limit_description: str | None = None
-
-    def build(self, cwd: Path) -> ToolDefinition:
-        return self.customize(create_find_tool(cwd))
-
-
-def create_find_tool(cwd: Path) -> ToolDefinition:
-    schema = {
-        "type": "object",
-        "required": ["pattern"],
-        "properties": {
-            "pattern": {"type": "string", "description": "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'"},
-            "path": {"type": "string", "description": "Directory to search in (default: current directory)"},
-            "limit": {"type": "number", "description": "Maximum number of results (default: 1000)"},
-        },
-    }
-
+def create_find_tool(cwd: Path, spec: Tool) -> ToolDefinition:
     def execute(args: dict[str, Any]) -> dict[str, Any]:
         pattern = args["pattern"]
         search_path = resolve_to_cwd(args.get("path") or ".", cwd)
@@ -97,11 +69,4 @@ def create_find_tool(cwd: Path) -> ToolDefinition:
             output += f"\n\n[{'. '.join(notices)}]"
         return {"content": [{"type": "text", "text": output}], "details": details or None}
 
-    return ToolDefinition(
-        name="find",
-        label="find",
-        description="Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
-        prompt_snippet="Find files by glob pattern (respects .gitignore)",
-        parameters=schema,
-        execute=execute,
-    )
+    return ToolDefinition(spec=spec, execute=execute)

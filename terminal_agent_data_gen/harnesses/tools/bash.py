@@ -4,9 +4,8 @@ import os
 import signal
 import shutil
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from .base import (
     DEFAULT_MAX_BYTES,
@@ -20,31 +19,7 @@ from .base import (
 )
 
 
-@dataclass
-class Bash(Tool):
-    default_name: ClassVar[str] = "bash"
-    parameter_description_fields: ClassVar[dict[str, str]] = {
-        "command": "command_description",
-        "timeout": "timeout_description",
-    }
-
-    command_description: str | None = None
-    timeout_description: str | None = None
-
-    def build(self, cwd: Path) -> ToolDefinition:
-        return self.customize(create_bash_tool(cwd))
-
-
-def create_bash_tool(cwd: Path) -> ToolDefinition:
-    schema = {
-        "type": "object",
-        "required": ["command"],
-        "properties": {
-            "command": {"type": "string", "description": "Bash command to execute"},
-            "timeout": {"type": "number", "description": "Timeout in seconds (optional, no default timeout)"},
-        },
-    }
-
+def create_bash_tool(cwd: Path, spec: Tool) -> ToolDefinition:
     def execute(args: dict[str, Any]) -> dict[str, Any]:
         command = args["command"]
         timeout = args.get("timeout")
@@ -105,15 +80,4 @@ def create_bash_tool(cwd: Path) -> ToolDefinition:
             raise RuntimeError(output_text)
         return {"content": [{"type": "text", "text": output_text}], "details": details}
 
-    return ToolDefinition(
-        name="bash",
-        label="bash",
-        description=(
-            "Execute a bash command in the current working directory. Returns stdout and stderr. "
-            "Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, "
-            "full output is saved to a temp file. Optionally provide a timeout in seconds."
-        ),
-        prompt_snippet="Execute bash commands (ls, grep, find, etc.)",
-        parameters=schema,
-        execute=execute,
-    )
+    return ToolDefinition(spec=spec, execute=execute)

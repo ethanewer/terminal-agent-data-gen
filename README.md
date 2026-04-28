@@ -102,8 +102,7 @@ Credentials are never written; auth headers are redacted and the harness
 receives only a dummy key for the local recorder.
 
 Agent definitions are class-based internally. By default the agent uses
-`Read()`, `Bash()`, `Edit()`, and `Write()`; optional built-in tools include
-`Grep()`, `Find()`, and `Ls()`. Each tool lives in its own module under
+`Read()`, `Bash()`, `Edit()`, and `Write()`. Each tool lives in its own module under
 `terminal_agent_data_gen/harnesses/tools/`.
 
 The model-facing prompt and tool surface can be changed from config without
@@ -114,7 +113,6 @@ editing harness runtime code:
 name = "default-terminal-agent"
 kind = "local"
 system_prompt = "You are a focused terminal agent."
-allowed_tools = ["read", "bash", "edit", "write"]
 append_system_prompt = ["Prefer minimal changes."]
 
 [agent.tool_names]
@@ -130,8 +128,8 @@ path = "Workspace-relative path to inspect."
 The same surface can be defined directly in Python:
 
 ```python
-from terminal_agent_data_gen.harnesses.agent_specs import Agent
-from terminal_agent_data_gen.harnesses.agent_tools import Bash, Read
+from terminal_agent_data_gen.harnesses.agent import Agent
+from terminal_agent_data_gen.harnesses.tools import Bash, Read
 
 agent = Agent(
     system_prompt="You are a focused terminal agent.",

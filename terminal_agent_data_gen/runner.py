@@ -9,8 +9,8 @@ from typing import Any
 
 from .config import AppConfig
 from .dataset import TaskSpec, prepare_tasks
-from .harnesses.base import HarnessResult
-from .harnesses.local_agent import LocalAgentHarness
+from .harnesses.base import AgentHarness, HarnessResult
+from .harnesses.default import default as default_harness
 from .recorder import RecorderProxy, RecorderStore
 from .util import monotonic_ms, utc_now, write_json
 
@@ -119,10 +119,10 @@ def _run_one_task(run_id: str, run_dir: Path, config: AppConfig, store: Recorder
     return store.finish_rollout(run_id, harness_result.to_dict(), verification, active_key=rollout_id)
 
 
-def _build_harness(config: AppConfig) -> LocalAgentHarness:
+def _build_harness(config: AppConfig) -> AgentHarness:
     if config.agent.kind != "local":
         raise ValueError(f"Unsupported harness kind: {config.agent.kind}")
-    return LocalAgentHarness()
+    return default_harness
 
 
 def verify_task(task: TaskSpec, rollout_dir: Path) -> dict[str, Any]:

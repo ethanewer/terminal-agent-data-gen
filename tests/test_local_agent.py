@@ -2,17 +2,16 @@ from pathlib import Path
 
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
-from terminal_agent_data_gen.harnesses.agent_specs import Agent
-from terminal_agent_data_gen.harnesses.agent_messages import serialize_conversation
-from terminal_agent_data_gen.harnesses.agent_tools import Bash, Read, create_all_tools
-from terminal_agent_data_gen.harnesses.local_agent import LocalAgentHarness, LocalAgentRuntime
+from terminal_agent_data_gen.harnesses.agent import Agent, LocalAgentRuntime, build_tool_definitions, serialize_conversation
+from terminal_agent_data_gen.harnesses.default import DefaultAgentHarness, agent
+from terminal_agent_data_gen.harnesses.tools import Bash, Read
 
 
 def test_agent_command_uses_local_python_child(tmp_path: Path) -> None:
-    command = LocalAgentHarness()._build_command(tmp_path / "input.json")
+    command = DefaultAgentHarness()._build_command(tmp_path / "input.json")
 
     assert command[1] == "-m"
-    assert command[2] == "terminal_agent_data_gen.harnesses.local_agent"
+    assert command[2] == "terminal_agent_data_gen.harnesses.agent"
     assert "--child" in command
     assert "npx" not in command
 
@@ -21,7 +20,7 @@ def test_agent_models_json_points_provider_to_recorder(tmp_path: Path) -> None:
     config = AppConfig.defaults()
     agent_dir = tmp_path / "agent"
 
-    LocalAgentHarness()._write_models_json(config, "http://127.0.0.1:9999", agent_dir)
+    DefaultAgentHarness()._write_models_json(config, "http://127.0.0.1:9999", agent_dir)
 
     data = (agent_dir / "models.json").read_text(encoding="utf-8")
     assert data.count("http://127.0.0.1:9999") == 1
@@ -34,11 +33,12 @@ def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) 
     config = AppConfig.defaults()
     task = _task(tmp_path)
 
-    metadata = LocalAgentHarness().rollout_metadata(task, config, tmp_path / "rollout")
+    metadata = DefaultAgentHarness().rollout_metadata(task, config, tmp_path / "rollout")
 
     assert metadata["tool_names_resolved"] == ["read", "bash", "edit", "write"]
     assert metadata["definition"]["name"] == "default-terminal-agent"
-    assert [tool["tool_name"] or tool["type"] for tool in metadata["definition"]["tools"]] == ["read", "bash", "edit", "write"]
+    assert "allowed_tools" not in metadata["definition"]
+    assert [tool["name"] for tool in metadata["definition"]["tools"]] == ["read", "bash", "edit", "write"]
     assert [tool["function"]["name"] for tool in metadata["tools_resolved"]] == ["read", "bash", "edit", "write"]
     assert "You are an expert coding assistant operating inside pi" in metadata["system_prompt_resolved"]
 
@@ -70,9 +70,9 @@ def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> Non
     assert payload["tools"][0]["function"]["description"].startswith("Read the contents of a file.")
 
 
-def test_agent_allowed_tools_change_prompt_and_tool_list(tmp_path: Path) -> None:
+def test_config_allowed_tools_filters_default_tool_list(tmp_path: Path) -> None:
     config = AppConfig.defaults()
-    config.agent.allowed_tools = ["read", "grep", "find", "ls"]
+    config.agent.allowed_tools = ["read", "write"]
     task = _task(tmp_path)
     agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
     try:
@@ -84,10 +84,11 @@ def test_agent_allowed_tools_change_prompt_and_tool_list(tmp_path: Path) -> None
     finally:
         agent.close()
 
-    assert [tool["function"]["name"] for tool in payload["tools"]] == ["read", "grep", "find", "ls"]
+    assert [tool["function"]["name"] for tool in payload["tools"]] == ["read", "write"]
     system = payload["messages"][0]["content"]
-    assert "- grep: Search file contents for patterns (respects .gitignore)" in system
-    assert "Prefer grep/find/ls tools over bash" not in system
+    assert "- read: Read file contents" in system
+    assert "- write: Create or overwrite files" in system
+    assert "- bash:" not in system
 
 
 def test_agent_definition_customizes_prompt_tools_and_descriptions(tmp_path: Path) -> None:
@@ -232,7 +233,7 @@ def test_agent_replays_reasoning_content_for_deepseek_tool_calls(tmp_path: Path)
 def test_agent_tools_execute_with_default_result_text(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    tools = create_all_tools(workspace)
+    tools = {tool.name: tool for tool in build_tool_definitions(workspace, agent)}
 
     write_result = tools["write"].execute({"path": "a.txt", "content": "one\ntwo\n"})
     assert write_result["content"][0]["text"] == "Successfully wrote 8 bytes to a.txt"

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from .base import (
     DEFAULT_MAX_BYTES,
@@ -17,34 +16,7 @@ from .base import (
 )
 
 
-@dataclass
-class Read(Tool):
-    default_name: ClassVar[str] = "read"
-    parameter_description_fields: ClassVar[dict[str, str]] = {
-        "path": "path_description",
-        "offset": "offset_description",
-        "limit": "limit_description",
-    }
-
-    path_description: str | None = None
-    offset_description: str | None = None
-    limit_description: str | None = None
-
-    def build(self, cwd: Path) -> ToolDefinition:
-        return self.customize(create_read_tool(cwd))
-
-
-def create_read_tool(cwd: Path) -> ToolDefinition:
-    schema = {
-        "type": "object",
-        "required": ["path"],
-        "properties": {
-            "path": {"type": "string", "description": "Path to the file to read (relative or absolute)"},
-            "offset": {"type": "number", "description": "Line number to start reading from (1-indexed)"},
-            "limit": {"type": "number", "description": "Maximum number of lines to read"},
-        },
-    }
-
+def create_read_tool(cwd: Path, spec: Tool) -> ToolDefinition:
     def execute(args: dict[str, Any]) -> dict[str, Any]:
         path = args["path"]
         offset = args.get("offset")
@@ -101,17 +73,4 @@ def create_read_tool(cwd: Path) -> ToolDefinition:
             output_text = truncation["content"]
         return {"content": [{"type": "text", "text": output_text}], "details": details}
 
-    return ToolDefinition(
-        name="read",
-        label="read",
-        description=(
-            "Read the contents of a file. Supports text files and images (jpg, png, gif, webp). "
-            "Images are sent as attachments. For text files, output is truncated to 2000 lines or "
-            "50KB (whichever is hit first). Use offset/limit for large files. When you need the "
-            "full file, continue with offset until complete."
-        ),
-        prompt_snippet="Read file contents",
-        prompt_guidelines=["Use read to examine files instead of cat or sed."],
-        parameters=schema,
-        execute=execute,
-    )
+    return ToolDefinition(spec=spec, execute=execute)

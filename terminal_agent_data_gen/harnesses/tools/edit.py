@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from .base import (
     Tool,
@@ -18,58 +17,7 @@ from .base import (
 )
 
 
-@dataclass
-class Edit(Tool):
-    default_name: ClassVar[str] = "edit"
-    parameter_description_fields: ClassVar[dict[str, str]] = {
-        "path": "path_description",
-        "edits": "edits_description",
-        "edits.oldText": "old_text_description",
-        "edits.newText": "new_text_description",
-    }
-
-    path_description: str | None = None
-    edits_description: str | None = None
-    old_text_description: str | None = None
-    new_text_description: str | None = None
-
-    def build(self, cwd: Path) -> ToolDefinition:
-        return self.customize(create_edit_tool(cwd))
-
-
-def create_edit_tool(cwd: Path) -> ToolDefinition:
-    schema = {
-        "type": "object",
-        "required": ["path", "edits"],
-        "properties": {
-            "path": {"type": "string", "description": "Path to the file to edit (relative or absolute)"},
-            "edits": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["oldText", "newText"],
-                    "properties": {
-                        "oldText": {
-                            "type": "string",
-                            "description": (
-                                "Exact text for one targeted replacement. It must be unique in the original file "
-                                "and must not overlap with any other edits[].oldText in the same call."
-                            ),
-                        },
-                        "newText": {"type": "string", "description": "Replacement text for this targeted edit."},
-                    },
-                    "additionalProperties": False,
-                },
-                "description": (
-                    "One or more targeted replacements. Each edit is matched against the original file, not "
-                    "incrementally. Do not include overlapping or nested edits. If two changes touch the same "
-                    "block or nearby lines, merge them into one edit instead."
-                ),
-            },
-        },
-        "additionalProperties": False,
-    }
-
+def create_edit_tool(cwd: Path, spec: Tool) -> ToolDefinition:
     def execute(args: dict[str, Any]) -> dict[str, Any]:
         path = args["path"]
         edits = args["edits"]
@@ -90,26 +38,7 @@ def create_edit_tool(cwd: Path) -> ToolDefinition:
             "details": diff_result,
         }
 
-    return ToolDefinition(
-        name="edit",
-        label="edit",
-        description=(
-            "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, "
-            "non-overlapping region of the original file. If two changes affect the same block or nearby "
-            "lines, merge them into one edit instead of emitting overlapping edits. Do not include large "
-            "unchanged regions just to connect distant changes."
-        ),
-        prompt_snippet="Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
-        prompt_guidelines=[
-            "Use edit for precise changes (edits[].oldText must match exactly)",
-            "When changing multiple separate locations in one file, use one edit call with multiple entries in edits[] instead of multiple edit calls",
-            "Each edits[].oldText is matched against the original file, not after earlier edits are applied. Do not emit overlapping or nested edits. Merge nearby changes into one edit.",
-            "Keep edits[].oldText as small as possible while still being unique in the file. Do not pad with large unchanged regions.",
-        ],
-        parameters=schema,
-        execute=execute,
-        prepare_arguments=prepare_edit_arguments,
-    )
+    return ToolDefinition(spec=spec, execute=execute, prepare_arguments=prepare_edit_arguments)
 
 
 def prepare_edit_arguments(input_args: dict[str, Any]) -> dict[str, Any]:

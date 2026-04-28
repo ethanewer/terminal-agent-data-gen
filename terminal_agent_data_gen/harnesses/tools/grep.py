@@ -4,9 +4,8 @@ import json
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from .base import (
     DEFAULT_MAX_BYTES,
@@ -21,46 +20,7 @@ from .base import (
 )
 
 
-@dataclass
-class Grep(Tool):
-    default_name: ClassVar[str] = "grep"
-    parameter_description_fields: ClassVar[dict[str, str]] = {
-        "pattern": "pattern_description",
-        "path": "path_description",
-        "glob": "glob_description",
-        "ignoreCase": "ignore_case_description",
-        "literal": "literal_description",
-        "context": "context_description",
-        "limit": "limit_description",
-    }
-
-    pattern_description: str | None = None
-    path_description: str | None = None
-    glob_description: str | None = None
-    ignore_case_description: str | None = None
-    literal_description: str | None = None
-    context_description: str | None = None
-    limit_description: str | None = None
-
-    def build(self, cwd: Path) -> ToolDefinition:
-        return self.customize(create_grep_tool(cwd))
-
-
-def create_grep_tool(cwd: Path) -> ToolDefinition:
-    schema = {
-        "type": "object",
-        "required": ["pattern"],
-        "properties": {
-            "pattern": {"type": "string", "description": "Search pattern (regex or literal string)"},
-            "path": {"type": "string", "description": "Directory or file to search (default: current directory)"},
-            "glob": {"type": "string", "description": "Filter files by glob pattern, e.g. '*.ts' or '**/*.spec.ts'"},
-            "ignoreCase": {"type": "boolean", "description": "Case-insensitive search (default: false)"},
-            "literal": {"type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)"},
-            "context": {"type": "number", "description": "Number of lines to show before and after each match (default: 0)"},
-            "limit": {"type": "number", "description": "Maximum number of matches to return (default: 100)"},
-        },
-    }
-
+def create_grep_tool(cwd: Path, spec: Tool) -> ToolDefinition:
     def execute(args: dict[str, Any]) -> dict[str, Any]:
         rg = shutil.which("rg")
         if not rg:
@@ -148,11 +108,4 @@ def create_grep_tool(cwd: Path) -> ToolDefinition:
             output += f"\n\n[{'. '.join(notices)}]"
         return {"content": [{"type": "text", "text": output}], "details": details or None}
 
-    return ToolDefinition(
-        name="grep",
-        label="grep",
-        description="Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars.",
-        prompt_snippet="Search file contents for patterns (respects .gitignore)",
-        parameters=schema,
-        execute=execute,
-    )
+    return ToolDefinition(spec=spec, execute=execute)
