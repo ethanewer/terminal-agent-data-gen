@@ -3,7 +3,7 @@ from pathlib import Path
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
 from terminal_agent_data_gen.harnesses.agent import Agent, LocalAgentRuntime, build_tool_definitions, serialize_conversation
-from terminal_agent_data_gen.harnesses.default import DefaultAgentHarness, agent
+from terminal_agent_data_gen.harnesses.default import SYSTEM_PROMPT, DefaultAgentHarness, agent
 from terminal_agent_data_gen.harnesses.tools import Bash, Read
 
 
@@ -38,9 +38,17 @@ def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) 
     assert metadata["tool_names_resolved"] == ["read", "bash", "edit", "write"]
     assert metadata["definition"]["name"] == "default-terminal-agent"
     assert "allowed_tools" not in metadata["definition"]
+    assert "append_system_prompt" not in metadata["definition"]
     assert [tool["name"] for tool in metadata["definition"]["tools"]] == ["read", "bash", "edit", "write"]
     assert [tool["function"]["name"] for tool in metadata["tools_resolved"]] == ["read", "bash", "edit", "write"]
-    assert "You are an expert coding assistant operating inside pi" in metadata["system_prompt_resolved"]
+    system_prompt = metadata["system_prompt_resolved"]
+    assert system_prompt == SYSTEM_PROMPT.replace("{cwd}", str(task.workspace_dir))
+    assert "You are an expert coding assistant." in system_prompt
+    assert f"Current working directory: {task.workspace_dir}" in system_prompt
+    assert "Project Context" not in system_prompt
+    assert "Current date:" not in system_prompt
+    assert "Pi documentation" not in system_prompt
+    assert "{cwd}" not in system_prompt
 
 
 def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> None:
@@ -65,7 +73,14 @@ def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> Non
     assert payload["thinking"] == {"type": "enabled"}
     assert payload["reasoning_effort"] == "max"
     assert payload["messages"][0]["role"] == "system"
-    assert "You are an expert coding assistant operating inside pi" in payload["messages"][0]["content"]
+    system = payload["messages"][0]["content"]
+    assert "You are an expert coding assistant." in system
+    assert f"Current working directory: {task.workspace_dir}" in system
+    assert "Project Context" not in system
+    assert "Current date:" not in system
+    assert "Pi documentation" not in system
+    assert "{tools_list}" not in system
+    assert "{guidelines}" not in system
     assert [tool["function"]["name"] for tool in payload["tools"]] == ["read", "bash", "edit", "write"]
     assert payload["tools"][0]["function"]["description"].startswith("Read the contents of a file.")
 
@@ -88,7 +103,7 @@ def test_config_allowed_tools_filters_default_tool_list(tmp_path: Path) -> None:
     system = payload["messages"][0]["content"]
     assert "- read: Read file contents" in system
     assert "- write: Create or overwrite files" in system
-    assert "- bash:" not in system
+    assert "- bash: Execute bash commands" in system
 
 
 def test_agent_definition_customizes_prompt_tools_and_descriptions(tmp_path: Path) -> None:
@@ -110,7 +125,7 @@ def test_agent_definition_customizes_prompt_tools_and_descriptions(tmp_path: Pat
 
     assert [tool["function"]["name"] for tool in payload["tools"]] == ["read"]
     assert "Custom terminal agent prompt." in payload["messages"][0]["content"]
-    assert "You are an expert coding assistant operating inside pi" not in payload["messages"][0]["content"]
+    assert "You are an expert coding assistant." not in payload["messages"][0]["content"]
     read_tool = payload["tools"][0]["function"]
     assert read_tool["description"] == "Custom read tool description."
     assert read_tool["parameters"]["properties"]["path"]["description"] == "Custom read path description."

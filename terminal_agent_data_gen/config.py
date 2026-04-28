@@ -78,14 +78,12 @@ class AgentConfig:
     mode: str = "json"
     allowed_tools: list[str] | None = None
     system_prompt: str | None = None
-    append_system_prompt: list[str] = field(default_factory=list)
     tool_names: dict[str, str] = field(default_factory=dict)
     tool_descriptions: dict[str, str] = field(default_factory=dict)
     tool_parameter_descriptions: dict[str, dict[str, str]] = field(default_factory=dict)
     extensions: list[str] = field(default_factory=list)
     prompt_templates: list[str] = field(default_factory=list)
     extra_args: list[str] = field(default_factory=list)
-    context_files: bool = False
     extension_discovery: bool = True
     prompt_template_discovery: bool = True
     timeout_seconds: int = 1800

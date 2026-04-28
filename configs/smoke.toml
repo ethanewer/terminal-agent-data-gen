@@ -17,7 +17,6 @@ kind = "local"
 provider = "deepseek"
 version = "0.70.2"
 mode = "json"
-context_files = false
 timeout_seconds = 1800
 
 [recorder]

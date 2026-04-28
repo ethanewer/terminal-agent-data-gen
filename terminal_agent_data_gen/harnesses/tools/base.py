@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -22,8 +22,6 @@ class Tool:
     name: str
     description: str
     parameters: dict[str, Any]
-    prompt_snippet: str | None = None
-    prompt_guidelines: list[str] = field(default_factory=list)
 
     def api_definition(self) -> dict[str, Any]:
         return {
@@ -55,14 +53,6 @@ class ToolDefinition:
     def parameters(self) -> dict[str, Any]:
         return self.spec.parameters
 
-    @property
-    def prompt_snippet(self) -> str | None:
-        return self.spec.prompt_snippet
-
-    @property
-    def prompt_guidelines(self) -> list[str]:
-        return self.spec.prompt_guidelines
-
     def api_definition(self) -> dict[str, Any]:
         return self.spec.api_definition()
 
@@ -73,8 +63,6 @@ def tool_to_dict(tool: Tool) -> dict[str, Any]:
         "name": tool.name,
         "description": tool.description,
         "parameters": copy.deepcopy(tool.parameters),
-        "prompt_snippet": tool.prompt_snippet,
-        "prompt_guidelines": list(tool.prompt_guidelines),
     }
 
 
@@ -84,8 +72,6 @@ def tool_from_dict(data: dict[str, Any]) -> Tool:
         name=data["name"],
         description=data["description"],
         parameters=copy.deepcopy(data["parameters"]),
-        prompt_snippet=data.get("prompt_snippet"),
-        prompt_guidelines=list(data.get("prompt_guidelines") or []),
     )
 
 

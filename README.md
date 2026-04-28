@@ -45,9 +45,8 @@ Important config sections:
 - `dataset`: Hugging Face repo, archive path, category filter, task IDs, limit.
 - `model`: provider, model id, API key env var, thinking enabled/disabled,
   reasoning effort, pricing metadata.
-- `agent`: harness kind, agent version, system prompt, appended prompts,
-  allowed tools, tool names, tool descriptions, tool parameter descriptions,
-  extensions, and prompt templates.
+- `agent`: harness kind, agent version, system prompt, allowed tools, tool
+  names, tool descriptions, and tool parameter descriptions.
 - `recorder`: local proxy bind address and output directory.
 - `run`: env file, prompt template, concurrency, rollouts per task, verification,
   stop-on-error behavior.
@@ -68,10 +67,15 @@ The default `local` harness is a self-contained modular Python terminal agent.
 It sends OpenAI-compatible non-streaming chat completion requests to the local
 recorder proxy, then the recorder forwards them to DeepSeek.
 
-The default agent definition preserves the previous model-facing behavior:
-system prompt text, built-in tool schemas/descriptions, tool-result message
-format, DeepSeek V4 thinking fields, reasoning-effort mapping, and compaction
-prompts. The harness does not invoke `npx`, npm, or any external agent package.
+The default agent definition keeps the built-in tool schemas/descriptions,
+tool-result message format, DeepSeek V4 thinking fields, reasoning-effort
+mapping, and compaction prompts in Python. The harness does not invoke `npx`,
+npm, or any external agent package.
+
+The default system prompt is static text defined in
+`terminal_agent_data_gen/harnesses/default.py`. Its only runtime substitution is
+the rollout workspace path in `Current working directory: {cwd}`. It does not
+inject date, project context, task data, or generated tool/guideline sections.
 
 For DeepSeek thinking-mode tool use, assistant `reasoning_content` is preserved
 and replayed through tool-call subturns, matching DeepSeek's required
@@ -113,7 +117,6 @@ editing harness runtime code:
 name = "default-terminal-agent"
 kind = "local"
 system_prompt = "You are a focused terminal agent."
-append_system_prompt = ["Prefer minimal changes."]
 
 [agent.tool_names]
 bash = "shell"
@@ -151,10 +154,8 @@ agent = Agent(
 )
 ```
 
-Extension and prompt-template paths are preserved in agent metadata. The
-default local harness can load optional project context, but it does not execute
-JavaScript extension files. Add another harness implementation under
-`terminal_agent_data_gen/harnesses/` if you need a different runtime.
+Add another harness implementation under `terminal_agent_data_gen/harnesses/` if
+you need a different runtime.
 
 DeepSeek pricing metadata is copied from the official model details page and is
 for analysis only; re-check current pricing before cost-sensitive runs.

@@ -46,7 +46,6 @@ class Agent:
     name: str = "default-terminal-agent"
     version: str = "0.70.2"
     system_prompt: str | None = None
-    append_system_prompt: list[str] = field(default_factory=list)
     tools: list[Tool] = field(default_factory=list)
 
 
@@ -55,7 +54,6 @@ def agent_to_dict(agent: Agent) -> dict[str, Any]:
         "name": agent.name,
         "version": agent.version,
         "system_prompt": agent.system_prompt,
-        "append_system_prompt": list(agent.append_system_prompt),
         "tools": [tool_to_dict(tool) for tool in agent.tools],
     }
 
@@ -65,7 +63,6 @@ def agent_from_dict(data: dict[str, Any]) -> Agent:
         name=data.get("name", "default-terminal-agent"),
         version=data.get("version", "0.70.2"),
         system_prompt=data.get("system_prompt"),
-        append_system_prompt=list(data.get("append_system_prompt") or []),
         tools=[tool_from_dict(value) for value in data.get("tools", [])],
     )
 
@@ -77,7 +74,6 @@ def agent_from_config(config: Any, base_agent: Agent | None = None) -> Agent:
     result.name = config.name
     result.version = config.version
     result.system_prompt = config.system_prompt or base_agent.system_prompt
-    result.append_system_prompt = list(config.append_system_prompt)
     if config.allowed_tools is not None:
         allowed = set(config.allowed_tools)
         result.tools = [tool for tool in result.tools if tool.kind in allowed or tool.name in allowed]
@@ -96,15 +92,12 @@ def clone_agent(agent: Agent) -> Agent:
         name=agent.name,
         version=agent.version,
         system_prompt=agent.system_prompt,
-        append_system_prompt=list(agent.append_system_prompt),
         tools=[
             Tool(
                 kind=tool.kind,
                 name=tool.name,
                 description=tool.description,
                 parameters=copy.deepcopy(tool.parameters),
-                prompt_snippet=tool.prompt_snippet,
-                prompt_guidelines=list(tool.prompt_guidelines),
             )
             for tool in agent.tools
         ],
@@ -777,162 +770,12 @@ def build_tool_definitions(cwd: Path, agent: Agent) -> list[ToolDefinition]:
 def build_system_prompt(
     *,
     cwd: Path,
-    selected_tools: list[str],
-    tool_snippets: dict[str, str],
-    prompt_guidelines: list[str],
     custom_prompt: str | None,
-    append_system_prompt: str | None,
-    context_files: list[dict[str, str]],
-    tool_labels: list[str] | None = None,
 ) -> str:
     prompt_cwd = str(cwd).replace("\\", "/")
-    date = datetime.now().strftime("%Y-%m-%d")
-    append_section = f"\n\n{append_system_prompt}" if append_system_prompt else ""
     system_prompt_template = default_system_prompt()
-    if custom_prompt and custom_prompt != system_prompt_template:
-        prompt = custom_prompt
-        if append_section:
-            prompt += append_section
-        prompt = append_project_context(prompt, context_files)
-        prompt += f"\nCurrent date: {date}"
-        prompt += f"\nCurrent working directory: {prompt_cwd}"
-        return prompt
+    return (custom_prompt or system_prompt_template).replace("{cwd}", prompt_cwd)
 
-    visible_tools = [name for name in selected_tools if tool_snippets.get(name)]
-    tools_list = "\n".join(f"- {name}: {tool_snippets[name]}" for name in visible_tools) if visible_tools else "(none)"
-    guidelines_list: list[str] = []
-    guidelines_set: set[str] = set()
-
-    def add_guideline(guideline: str) -> None:
-        if guideline in guidelines_set:
-            return
-        guidelines_set.add(guideline)
-        guidelines_list.append(guideline)
-
-    tool_capabilities = tool_labels or selected_tools
-    has_bash = "bash" in tool_capabilities
-    has_grep = "grep" in tool_capabilities
-    has_find = "find" in tool_capabilities
-    has_ls = "ls" in tool_capabilities
-    if has_bash and not has_grep and not has_find and not has_ls:
-        add_guideline("Use bash for file operations like ls, rg, find")
-    elif has_bash and (has_grep or has_find or has_ls):
-        add_guideline("Prefer grep/find/ls tools over bash for file exploration (faster, respects .gitignore)")
-    for guideline in prompt_guidelines:
-        normalized = guideline.strip()
-        if normalized:
-            add_guideline(normalized)
-    add_guideline("Be concise in your responses")
-    add_guideline("Show file paths clearly when working with files")
-
-    readme_path, docs_path, examples_path = agent_documentation_paths()
-    prompt = system_prompt_template.format(
-        tools_list=tools_list,
-        guidelines="\n".join(f"- {guideline}" for guideline in guidelines_list),
-        readme_path=readme_path,
-        docs_path=docs_path,
-        examples_path=examples_path,
-    )
-    if append_section:
-        prompt += append_section
-    prompt = append_project_context(prompt, context_files)
-    prompt += f"\nCurrent date: {date}"
-    prompt += f"\nCurrent working directory: {prompt_cwd}"
-    return prompt
-
-
-def append_project_context(prompt: str, context_files: list[dict[str, str]]) -> str:
-    if not context_files:
-        return prompt
-    prompt += "\n\n# Project Context\n\n"
-    prompt += "Project-specific instructions and guidelines:\n\n"
-    for context_file in context_files:
-        prompt += f"## {context_file['path']}\n\n{context_file['content']}\n\n"
-    return prompt
-
-
-def agent_documentation_paths() -> tuple[str, str, str]:
-    base = Path(__file__).resolve().parents[2] / "pi-coding-agent-compat"
-    return (str((base / "README.md").resolve()), str((base / "docs").resolve()), str((base / "examples").resolve()))
-
-
-def build_agent_system_prompt(
-    *,
-    cwd: Path,
-    selected_tools: list[str],
-    tool_snippets: dict[str, str],
-    prompt_guidelines: list[str],
-    custom_prompt: str | None,
-    append_system_prompt: str | None,
-    context_files: list[dict[str, str]],
-    tool_labels: list[str] | None = None,
-) -> str:
-    return build_system_prompt(
-        cwd=cwd,
-        selected_tools=selected_tools,
-        tool_labels=tool_labels or selected_tools,
-        tool_snippets=tool_snippets,
-        prompt_guidelines=prompt_guidelines,
-        custom_prompt=custom_prompt,
-        append_system_prompt=append_system_prompt,
-        context_files=context_files,
-    )
-
-
-def resolve_prompt_input(input_value: str | None, cwd: Path) -> str | None:
-    if not input_value:
-        return None
-    if "\n" in input_value:
-        return input_value
-    path = Path(input_value)
-    if not path.is_absolute():
-        path = cwd / path
-    try:
-        exists = path.exists()
-    except OSError:
-        exists = False
-    if exists:
-        try:
-            return path.read_text(encoding="utf-8")
-        except Exception:
-            return input_value
-    return input_value
-
-
-def load_project_context_files(cwd: Path, agent_dir: Path) -> list[dict[str, str]]:
-    context_files: list[dict[str, str]] = []
-    seen: set[Path] = set()
-    global_context = load_context_file_from_dir(agent_dir)
-    if global_context:
-        context_files.append(global_context)
-        seen.add(Path(global_context["path"]))
-    ancestor_context_files = []
-    current = cwd.resolve()
-    root = Path("/")
-    while True:
-        context_file = load_context_file_from_dir(current)
-        if context_file and Path(context_file["path"]) not in seen:
-            ancestor_context_files.insert(0, context_file)
-            seen.add(Path(context_file["path"]))
-        if current == root:
-            break
-        parent = current.parent
-        if parent == current:
-            break
-        current = parent
-    context_files.extend(ancestor_context_files)
-    return context_files
-
-
-def load_context_file_from_dir(directory: Path) -> dict[str, str] | None:
-    for filename in ("AGENTS.md", "CLAUDE.md"):
-        path = directory / filename
-        if path.exists():
-            try:
-                return {"path": str(path), "content": path.read_text(encoding="utf-8")}
-            except Exception:
-                return None
-    return None
 
 CURRENT_SESSION_VERSION = 3
 
@@ -949,18 +792,15 @@ class LocalAgentHarness:
             "transport": "non-streaming",
             "notes": (
                 "Self-contained Python terminal-agent harness. "
-                "The default agent preserves the previous model-facing system prompt, built-in tool schemas, tool result "
-                "message format, DeepSeek V4 compatibility fields, and compaction prompts without "
-                "depending on an external agent package."
+                "The default agent keeps built-in tool schemas, tool result message format, DeepSeek V4 "
+                "compatibility fields, and compaction prompts without depending on an external agent package."
             ),
         }
 
     def rollout_metadata(self, task: TaskSpec, config: AppConfig, rollout_dir: Path) -> dict[str, Any]:
-        agent_config_dir = rollout_dir / "agent"
-        agent_config_dir.mkdir(parents=True, exist_ok=True)
         definition = self._definition_from_config(config)
         tools = build_tool_definitions(task.workspace_dir, definition)
-        system_prompt = build_resolved_system_prompt(task, config, agent_config_dir, definition)
+        system_prompt = build_resolved_system_prompt(task, config, definition)
         return {
             "system_prompt_resolved": system_prompt,
             "definition": agent_to_dict(definition),
@@ -1127,30 +967,12 @@ class LocalAgentHarness:
 def build_resolved_system_prompt(
     task: TaskSpec,
     config: AppConfig,
-    agent_config_dir: Path,
     definition: Agent | None = None,
 ) -> str:
     definition = definition or agent_from_config(config.agent)
-    selected_tools = effective_tool_names(definition)
-    tools = build_tool_definitions(task.workspace_dir, definition)
-    tool_snippets = {tool.name: tool.prompt_snippet for tool in tools if tool.prompt_snippet}
-    prompt_guidelines: list[str] = []
-    for tool in tools:
-        prompt_guidelines.extend(tool.prompt_guidelines)
-
-    custom_prompt = resolve_prompt_input(definition.system_prompt, task.workspace_dir)
-    append_values = [resolve_prompt_input(value, task.workspace_dir) for value in definition.append_system_prompt]
-    append_system_prompt = "\n\n".join(value for value in append_values if value is not None) or None
-    context_files = load_project_context_files(task.workspace_dir, agent_config_dir) if config.agent.context_files else []
-    return build_agent_system_prompt(
+    return build_system_prompt(
         cwd=task.workspace_dir,
-        selected_tools=selected_tools,
-        tool_labels=[tool.label for tool in tools],
-        tool_snippets=tool_snippets,
-        prompt_guidelines=prompt_guidelines,
-        custom_prompt=custom_prompt,
-        append_system_prompt=append_system_prompt,
-        context_files=context_files,
+        custom_prompt=definition.system_prompt,
     )
 
 
@@ -1228,7 +1050,7 @@ class LocalAgentRuntime:
                 "extension paths are preserved in metadata but ignored by this default harness.",
                 file=sys.stderr,
             )
-        return build_resolved_system_prompt(self.task, self.config, self.agent_config_dir, self.definition)
+        return build_resolved_system_prompt(self.task, self.config, self.definition)
 
     def _append_message(self, message: dict[str, Any], emit: bool = False) -> None:
         if emit:

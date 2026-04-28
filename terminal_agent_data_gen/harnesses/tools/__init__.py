@@ -34,15 +34,11 @@ def Read(
     offset_description: str,
     limit_description: str,
     tool_name: str = "read",
-    prompt_snippet: str | None = None,
-    prompt_guidelines: list[str] | None = None,
 ) -> Tool:
     return Tool(
         kind="read",
         name=tool_name,
         description=tool_description,
-        prompt_snippet=prompt_snippet,
-        prompt_guidelines=list(prompt_guidelines or []),
         parameters={
             "type": "object",
             "required": ["path"],
@@ -61,15 +57,11 @@ def Bash(
     command_description: str,
     timeout_description: str,
     tool_name: str = "bash",
-    prompt_snippet: str | None = None,
-    prompt_guidelines: list[str] | None = None,
 ) -> Tool:
     return Tool(
         kind="bash",
         name=tool_name,
         description=tool_description,
-        prompt_snippet=prompt_snippet,
-        prompt_guidelines=list(prompt_guidelines or []),
         parameters={
             "type": "object",
             "required": ["command"],
@@ -89,15 +81,11 @@ def Edit(
     old_text_description: str,
     new_text_description: str,
     tool_name: str = "edit",
-    prompt_snippet: str | None = None,
-    prompt_guidelines: list[str] | None = None,
 ) -> Tool:
     return Tool(
         kind="edit",
         name=tool_name,
         description=tool_description,
-        prompt_snippet=prompt_snippet,
-        prompt_guidelines=list(prompt_guidelines or []),
         parameters={
             "type": "object",
             "required": ["path", "edits"],
@@ -128,15 +116,11 @@ def Write(
     path_description: str,
     content_description: str,
     tool_name: str = "write",
-    prompt_snippet: str | None = None,
-    prompt_guidelines: list[str] | None = None,
 ) -> Tool:
     return Tool(
         kind="write",
         name=tool_name,
         description=tool_description,
-        prompt_snippet=prompt_snippet,
-        prompt_guidelines=list(prompt_guidelines or []),
         parameters={
             "type": "object",
             "required": ["path", "content"],
@@ -159,15 +143,11 @@ def Grep(
     context_description: str,
     limit_description: str,
     tool_name: str = "grep",
-    prompt_snippet: str | None = None,
-    prompt_guidelines: list[str] | None = None,
 ) -> Tool:
     return Tool(
         kind="grep",
         name=tool_name,
         description=tool_description,
-        prompt_snippet=prompt_snippet,
-        prompt_guidelines=list(prompt_guidelines or []),
         parameters={
             "type": "object",
             "required": ["pattern"],
@@ -191,15 +171,11 @@ def Find(
     path_description: str,
     limit_description: str,
     tool_name: str = "find",
-    prompt_snippet: str | None = None,
-    prompt_guidelines: list[str] | None = None,
 ) -> Tool:
     return Tool(
         kind="find",
         name=tool_name,
         description=tool_description,
-        prompt_snippet=prompt_snippet,
-        prompt_guidelines=list(prompt_guidelines or []),
         parameters={
             "type": "object",
             "required": ["pattern"],
@@ -218,15 +194,11 @@ def Ls(
     path_description: str,
     limit_description: str,
     tool_name: str = "ls",
-    prompt_snippet: str | None = None,
-    prompt_guidelines: list[str] | None = None,
 ) -> Tool:
     return Tool(
         kind="ls",
         name=tool_name,
         description=tool_description,
-        prompt_snippet=prompt_snippet,
-        prompt_guidelines=list(prompt_guidelines or []),
         parameters={
             "type": "object",
             "properties": {
