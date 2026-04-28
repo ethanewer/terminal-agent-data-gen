@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import subprocess
 import shutil
 import uuid
@@ -9,8 +11,8 @@ from typing import Any
 
 from .config import AppConfig
 from .dataset import TaskSpec, prepare_tasks
-from .harnesses.base import AgentHarness, HarnessResult
-from .harnesses.default import default as default_harness
+from .agent.agent import Agent
+from .agent.base import AgentHarness, HarnessResult
 from .recorder import RecorderProxy, RecorderStore
 from .util import monotonic_ms, utc_now, write_json
 
@@ -122,7 +124,36 @@ def _run_one_task(run_id: str, run_dir: Path, config: AppConfig, store: Recorder
 def _build_harness(config: AppConfig) -> AgentHarness:
     if config.agent.kind != "local":
         raise ValueError(f"Unsupported harness kind: {config.agent.kind}")
-    return default_harness
+    return _load_agent_harness(config.agent.path)
+
+
+def _load_agent_harness(path_value: str) -> AgentHarness:
+    path = Path(path_value)
+    if not path.is_absolute():
+        path = (Path(__file__).resolve().parents[1] / path).resolve()
+    module = _load_module_from_path(path)
+    harness = getattr(module, "default", None) or getattr(module, "agent", None) or getattr(module, "AGENT", None)
+    if harness is None:
+        raise ValueError(f"Agent file must define `default`, `agent`, or `AGENT`: {path}")
+    if isinstance(harness, Agent) and harness.source_path is None:
+        harness.source_path = str(path)
+    return harness
+
+
+def _load_module_from_path(path: Path):
+    repo_root = Path(__file__).resolve().parents[1]
+    try:
+        module_name = ".".join(path.relative_to(repo_root).with_suffix("").parts)
+    except ValueError:
+        module_name = None
+    if module_name:
+        return importlib.import_module(module_name)
+    spec = importlib.util.spec_from_file_location(f"terminal_agent_data_gen_external_agent_{path.stem}", path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"Could not load agent file: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def verify_task(task: TaskSpec, rollout_dir: Path) -> dict[str, Any]:

@@ -45,8 +45,8 @@ Important config sections:
 - `dataset`: Hugging Face repo, archive path, category filter, task IDs, limit.
 - `model`: provider, model id, API key env var, thinking enabled/disabled,
   reasoning effort, pricing metadata.
-- `agent`: harness kind, agent version, system prompt, allowed tools, tool
-  names, tool descriptions, and tool parameter descriptions.
+- `agent`: harness kind, agent definition path, optional prompt/tool overrides,
+  and rollout timeout.
 - `recorder`: local proxy bind address and output directory.
 - `run`: env file, prompt template, concurrency, rollouts per task, verification,
   stop-on-error behavior.
@@ -73,7 +73,7 @@ mapping, and compaction prompts in Python. The harness does not invoke `npx`,
 npm, or any external agent package.
 
 The default system prompt is static text defined in
-`terminal_agent_data_gen/harnesses/default.py`. Its only runtime substitution is
+`terminal_agent_data_gen/agent/agents/default.py`. Its only runtime substitution is
 the rollout workspace path in `Current working directory: {cwd}`. It does not
 inject date, project context, task data, or generated tool/guideline sections.
 
@@ -107,15 +107,17 @@ receives only a dummy key for the local recorder.
 
 Agent definitions are class-based internally. By default the agent uses
 `Read()`, `Bash()`, `Edit()`, and `Write()`. Each tool lives in its own module under
-`terminal_agent_data_gen/harnesses/tools/`.
+`terminal_agent_data_gen/agent/tools/`.
+Agent definitions live under `terminal_agent_data_gen/agent/agents/`; rollout metadata
+records the agent file path, current git commit, dirty flag, and file content hash.
 
 The model-facing prompt and tool surface can be changed from config without
 editing harness runtime code:
 
 ```toml
 [agent]
-name = "default-terminal-agent"
 kind = "local"
+path = "terminal_agent_data_gen/agent/agents/default.py"
 system_prompt = "You are a focused terminal agent."
 
 [agent.tool_names]
@@ -131,8 +133,8 @@ path = "Workspace-relative path to inspect."
 The same surface can be defined directly in Python:
 
 ```python
-from terminal_agent_data_gen.harnesses.agent import Agent
-from terminal_agent_data_gen.harnesses.tools import Bash, Read
+from terminal_agent_data_gen.agent.agent import Agent
+from terminal_agent_data_gen.agent.tools import Bash, Read
 
 agent = Agent(
     system_prompt="You are a focused terminal agent.",
@@ -154,8 +156,12 @@ agent = Agent(
 )
 ```
 
-Add another harness implementation under `terminal_agent_data_gen/harnesses/` if
-you need a different runtime.
+Add another agent definition under `terminal_agent_data_gen/agent/agents/` when you
+want a different prompt/tool surface. Add another runtime implementation under
+`terminal_agent_data_gen/agent/` only when you need different execution behavior.
+At generation time, select any single-file agent with config `agent.path` or
+`--agent-path path/to/agent.py`; the file can expose `default`, `agent`, or
+`AGENT`.
 
 DeepSeek pricing metadata is copied from the official model details page and is
 for analysis only; re-check current pricing before cost-sensitive runs.

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
@@ -69,11 +69,10 @@ class ModelConfig:
 
 @dataclass
 class AgentConfig:
-    name: str = "default-terminal-agent"
     kind: str = "local"
+    path: str = "terminal_agent_data_gen/agent/agents/default.py"
     provider: str = "deepseek"
     package: str | None = None
-    version: str = "0.70.2"
     command: list[str] = field(default_factory=list)
     mode: str = "json"
     allowed_tools: list[str] | None = None
@@ -134,11 +133,11 @@ class AppConfig:
     @classmethod
     def from_mapping(cls, data: dict[str, Any]) -> "AppConfig":
         config = cls(
-            dataset=DatasetConfig(**data.get("dataset", {})),
-            model=ModelConfig(**data.get("model", {})),
-            agent=AgentConfig(**data.get("agent", {})),
-            recorder=RecorderConfig(**data.get("recorder", {})),
-            run=RunConfig(**data.get("run", {})),
+            dataset=_dataclass_from_mapping(DatasetConfig, data.get("dataset", {})),
+            model=_dataclass_from_mapping(ModelConfig, data.get("model", {})),
+            agent=_dataclass_from_mapping(AgentConfig, data.get("agent", {})),
+            recorder=_dataclass_from_mapping(RecorderConfig, data.get("recorder", {})),
+            run=_dataclass_from_mapping(RunConfig, data.get("run", {})),
         )
         apply_model_defaults(config.model)
         return config
@@ -181,6 +180,11 @@ def apply_model_defaults(model: ModelConfig) -> None:
     if model.id in DEEPSEEK_MODEL_DEFAULTS:
         model.provider = model.provider or defaults["provider"]
         model.base_url = model.base_url or defaults["base_url"]
+
+
+def _dataclass_from_mapping(cls: type, data: dict[str, Any]) -> Any:
+    valid_fields = {field.name for field in fields(cls)}
+    return cls(**{key: value for key, value in data.items() if key in valid_fields})
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:

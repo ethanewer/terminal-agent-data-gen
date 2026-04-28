@@ -8,7 +8,7 @@ def __getattr__(name: str):
         agent = import_module(".agent", __name__)
         return getattr(agent, name)
     if name in {"DefaultAgentHarness", "default"}:
-        default_module = import_module(".default", __name__)
+        default_module = import_module("terminal_agent_data_gen.agent.agents.default")
         return getattr(default_module, name)
     if name == "Runtime":
         runtime = import_module(".runtime", __name__)

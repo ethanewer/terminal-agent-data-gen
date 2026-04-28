@@ -23,6 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--thinking", choices=["off", "minimal", "low", "medium", "high", "xhigh", "max"], help="Override thinking setting")
     run.add_argument("--output-dir", type=Path, help="Override recorder.output_dir")
     run.add_argument("--concurrency", type=int, help="Override run.concurrency")
+    run.add_argument("--agent-path", type=Path, help="Override agent.path with a Python file defining default, agent, or AGENT")
     run.add_argument("--rollouts-per-task", type=int, help="Repeat each selected dataset task this many times")
     run.add_argument("--timeout-seconds", type=int, help="Override per-rollout harness timeout")
     run.add_argument("--verify", action="store_true", help="Run task verifier after each rollout")
@@ -65,6 +66,8 @@ def main(argv: list[str] | None = None) -> None:
         config.recorder.output_dir = str(args.output_dir)
     if getattr(args, "concurrency", None) is not None:
         config.run.concurrency = args.concurrency
+    if getattr(args, "agent_path", None) is not None:
+        config.agent.path = str(args.agent_path)
     if getattr(args, "rollouts_per_task", None) is not None:
         config.run.rollouts_per_task = args.rollouts_per_task
     if getattr(args, "timeout_seconds", None) is not None:

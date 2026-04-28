@@ -5,10 +5,10 @@ from pathlib import Path
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
 
-from .agent import Agent
-from .base import AgentHarness, HarnessResult
-from .compactors.default import compact_conversation
-from .tools import Bash, Edit, Read, Write
+from terminal_agent_data_gen.agent.agent import Agent
+from terminal_agent_data_gen.agent.base import AgentHarness, HarnessResult
+from terminal_agent_data_gen.agent.compactors.default import compact_conversation
+from terminal_agent_data_gen.agent.tools import Bash, Edit, Read, Write
 
 
 SYSTEM_PROMPT = """You are an expert coding assistant. You help users by reading files, executing commands, editing code, and writing new files.
@@ -34,8 +34,7 @@ Current working directory: {cwd}"""
 
 
 AGENT = Agent(
-    name="default-terminal-agent",
-    version="0.70.2",
+    source_path=__file__,
     system_prompt=SYSTEM_PROMPT,
     compactor=compact_conversation,
     tools=[

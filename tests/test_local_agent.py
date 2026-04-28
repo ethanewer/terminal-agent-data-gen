@@ -4,18 +4,19 @@ import pytest
 
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
-from terminal_agent_data_gen.harnesses.agent import Agent
-from terminal_agent_data_gen.harnesses.compactors.default import CompactionContext, compact_conversation, serialize_conversation
-from terminal_agent_data_gen.harnesses.default import SYSTEM_PROMPT, DefaultAgentHarness, agent
-from terminal_agent_data_gen.harnesses.runtime import Runtime
-from terminal_agent_data_gen.harnesses.tools import Bash, Read
+from terminal_agent_data_gen.agent.agents.default import SYSTEM_PROMPT, DefaultAgentHarness, agent
+from terminal_agent_data_gen.agent.agent import Agent
+from terminal_agent_data_gen.agent.compactors.default import CompactionContext, compact_conversation, serialize_conversation
+from terminal_agent_data_gen.agent.runtime import Runtime
+from terminal_agent_data_gen.agent.tools import Bash, Read
+from terminal_agent_data_gen.runner import _build_harness
 
 
 def test_agent_command_uses_local_python_child(tmp_path: Path) -> None:
     command = agent._build_command(tmp_path / "input.json")
 
     assert command[1] == "-m"
-    assert command[2] == "terminal_agent_data_gen.harnesses.runtime"
+    assert command[2] == "terminal_agent_data_gen.agent.runtime"
     assert "--child" in command
     assert "npx" not in command
 
@@ -40,10 +41,14 @@ def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) 
     metadata = DefaultAgentHarness().rollout_metadata(task, config, tmp_path / "rollout")
 
     assert metadata["tool_names_resolved"] == ["read", "bash", "edit", "write"]
-    assert metadata["definition"]["name"] == "default-terminal-agent"
+    assert "name" not in metadata["definition"]
+    assert "version" not in metadata["definition"]
     assert "allowed_tools" not in metadata["definition"]
     assert "append_system_prompt" not in metadata["definition"]
-    assert metadata["definition"]["compactor"] == "terminal_agent_data_gen.harnesses.compactors.default.compact_conversation"
+    assert metadata["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/default.py")
+    assert metadata["definition"]["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/default.py")
+    assert metadata["definition"]["source"]["content_sha256"]
+    assert metadata["definition"]["compactor"] == "terminal_agent_data_gen.agent.compactors.default.compact_conversation"
     assert [tool["name"] for tool in metadata["definition"]["tools"]] == ["read", "bash", "edit", "write"]
     assert [tool["function"]["name"] for tool in metadata["tools_resolved"]] == ["read", "bash", "edit", "write"]
     system_prompt = metadata["system_prompt_resolved"]
@@ -203,6 +208,41 @@ def test_agent_can_be_defined_with_tool_classes_and_custom_names(tmp_path: Path)
     inspect_tool = payload["tools"][1]["function"]
     assert inspect_tool["description"] == "Custom inspect tool description."
     assert inspect_tool["parameters"]["properties"]["path"]["description"] == "Custom inspect path description."
+
+
+def test_single_file_agent_can_be_loaded_from_config_path(tmp_path: Path) -> None:
+    agent_file = tmp_path / "custom_agent.py"
+    agent_file.write_text(
+        "\n".join(
+            [
+                "from terminal_agent_data_gen.agent.agent import Agent",
+                "from terminal_agent_data_gen.agent.tools import Bash",
+                "",
+                "agent = Agent(",
+                "    system_prompt='Single-file agent cwd: {cwd}',",
+                "    tools=[",
+                "        Bash(",
+                "            tool_description='Run a command.',",
+                "            command_description='Command text.',",
+                "            timeout_description='Timeout seconds.',",
+                "        ),",
+                "    ],",
+                ")",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    config = AppConfig.defaults()
+    config.agent.path = str(agent_file)
+    task = _task(tmp_path)
+
+    harness = _build_harness(config)
+    metadata = harness.rollout_metadata(task, config, tmp_path / "rollout")
+
+    assert metadata["system_prompt_resolved"] == f"Single-file agent cwd: {task.workspace_dir}"
+    assert metadata["tool_names_resolved"] == ["bash"]
+    assert metadata["definition"]["source"]["path"] == str(agent_file.resolve())
+    assert metadata["definition"]["source"]["content_sha256"]
 
 
 def test_agent_replays_reasoning_content_for_deepseek_tool_calls(tmp_path: Path) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib
 import os
 import signal
@@ -32,41 +33,41 @@ CompactorFunction = Callable[[list[dict[str, Any]], Any], list[dict[str, Any]] |
 
 @dataclass
 class Agent:
-    name: str = "default-terminal-agent"
-    version: str = "0.70.2"
     system_prompt: str | None = None
     compactor: CompactorFunction | None = None
     tools: list[Tool] = field(default_factory=list)
+    source_path: str | None = None
+    source_commit: str | None = None
+    source_content_sha256: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Agent":
+        source = data.get("source") or {}
         return cls(
-            name=data.get("name", "default-terminal-agent"),
-            version=data.get("version", "0.70.2"),
             system_prompt=data.get("system_prompt"),
             compactor=cls._compactor_from_path(data.get("compactor")),
             tools=[tool_from_dict(value) for value in data.get("tools", [])],
+            source_path=data.get("source_path") or source.get("path"),
+            source_commit=data.get("source_commit") or source.get("git_commit"),
+            source_content_sha256=data.get("source_content_sha256") or source.get("content_sha256"),
         )
 
     @classmethod
     def from_config(cls, config: Any, base_agent: "Agent | None" = None) -> "Agent":
         if base_agent is None:
-            from .default import agent as base_agent
+            from terminal_agent_data_gen.agent.agents.default import agent as base_agent
         return base_agent.configured(config)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "name": self.name,
-            "version": self.version,
             "system_prompt": self.system_prompt,
             "compactor": self._compactor_to_path(self.compactor),
             "tools": [tool_to_dict(tool) for tool in self.tools],
+            "source": self.source_metadata(),
         }
 
     def clone(self) -> "Agent":
         return Agent(
-            name=self.name,
-            version=self.version,
             system_prompt=self.system_prompt,
             compactor=self.compactor,
             tools=[
@@ -78,12 +79,13 @@ class Agent:
                 )
                 for tool in self.tools
             ],
+            source_path=self.source_path,
+            source_commit=self.source_commit,
+            source_content_sha256=self.source_content_sha256,
         )
 
     def configured(self, config: Any) -> "Agent":
         result = self.clone()
-        result.name = config.name
-        result.version = config.version
         result.system_prompt = config.system_prompt or self.system_prompt
         if config.allowed_tools is not None:
             allowed = set(config.allowed_tools)
@@ -104,16 +106,25 @@ class Agent:
         prompt_cwd = str(cwd).replace("\\", "/")
         template = self.system_prompt
         if template is None:
-            from .default import SYSTEM_PROMPT
+            from terminal_agent_data_gen.agent.agents.default import SYSTEM_PROMPT
             template = SYSTEM_PROMPT
         return template.replace("{cwd}", prompt_cwd)
+
+    def source_metadata(self) -> dict[str, Any]:
+        path = Path(self.source_path).resolve() if self.source_path else None
+        return {
+            "path": str(path) if path else None,
+            "git_commit": self.source_commit or self._git_commit(path),
+            "git_dirty": self._git_dirty(path),
+            "content_sha256": self.source_content_sha256 or self._content_sha256(path),
+        }
 
     def metadata(self) -> dict[str, Any]:
         return {
             "implementation": "local-python-agent",
-            "compat_version": self.version,
             "api": "openai-completions",
             "transport": "non-streaming",
+            "source": self.source_metadata(),
             "notes": (
                 "Self-contained Python terminal-agent harness. "
                 "The default agent keeps built-in tool schemas, tool result message format, DeepSeek V4 "
@@ -126,6 +137,7 @@ class Agent:
         tools = definition.build_tool_definitions(task.workspace_dir)
         system_prompt = definition.resolve_system_prompt(task.workspace_dir)
         return {
+            "source": definition.source_metadata(),
             "system_prompt_resolved": system_prompt,
             "definition": definition.to_dict(),
             "tools_resolved": [tool.api_definition() for tool in tools],
@@ -282,7 +294,7 @@ class Agent:
         write_json(agent_config_dir / "models.json", models_json)
 
     def _build_command(self, input_path: Path) -> list[str]:
-        return [sys.executable, "-m", "terminal_agent_data_gen.harnesses.runtime", "--child", str(input_path)]
+        return [sys.executable, "-m", "terminal_agent_data_gen.agent.runtime", "--child", str(input_path)]
 
     def _definition_from_config(self, config: AppConfig) -> "Agent":
         return self.configured(config.agent)
@@ -361,3 +373,51 @@ class Agent:
                     "truncated": truncated,
                 }
             )
+
+    @staticmethod
+    def _repo_root() -> Path:
+        return Path(__file__).resolve().parents[2]
+
+    @staticmethod
+    def _git_commit(path: Path | None) -> str | None:
+        if path is None:
+            return None
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=Agent._repo_root(),
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+        except Exception:
+            return None
+        return result.stdout.strip() or None
+
+    @staticmethod
+    def _git_dirty(path: Path | None) -> bool | None:
+        if path is None:
+            return None
+        try:
+            rel_path = path.relative_to(Agent._repo_root())
+        except ValueError:
+            return None
+        try:
+            result = subprocess.run(
+                ["git", "status", "--porcelain", "--", str(rel_path)],
+                cwd=Agent._repo_root(),
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+        except Exception:
+            return None
+        return bool(result.stdout.strip())
+
+    @staticmethod
+    def _content_sha256(path: Path | None) -> str | None:
+        if path is None or not path.exists():
+            return None
+        return hashlib.sha256(path.read_bytes()).hexdigest()

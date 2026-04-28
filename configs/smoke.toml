@@ -14,8 +14,8 @@ reasoning_effort = "high"
 
 [agent]
 kind = "local"
+path = "terminal_agent_data_gen/agent/agents/default.py"
 provider = "deepseek"
-version = "0.70.2"
 mode = "json"
 timeout_seconds = 1800
 
