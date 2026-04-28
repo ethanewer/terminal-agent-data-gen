@@ -4,7 +4,10 @@ import pytest
 
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
-from terminal_agent_data_gen.agent.agents.default import SYSTEM_PROMPT, DefaultAgentHarness, agent
+from terminal_agent_data_gen.agent.agents.bash_only import SYSTEM_PROMPT as BASH_ONLY_SYSTEM_PROMPT
+from terminal_agent_data_gen.agent.agents.default import AGENT, SYSTEM_PROMPT, DefaultAgentHarness
+from terminal_agent_data_gen.agent.agents.todo import AGENT as TODO_AGENT
+from terminal_agent_data_gen.agent.agents.todo import SYSTEM_PROMPT as TODO_SYSTEM_PROMPT
 from terminal_agent_data_gen.agent.agent import Agent
 from terminal_agent_data_gen.agent.compactors.default import CompactionContext, compact_conversation, serialize_conversation
 from terminal_agent_data_gen.agent.runtime import Runtime
@@ -13,7 +16,7 @@ from terminal_agent_data_gen.runner import _build_harness
 
 
 def test_agent_command_uses_local_python_child(tmp_path: Path) -> None:
-    command = agent._build_command(tmp_path / "input.json")
+    command = AGENT._build_command(tmp_path / "input.json")
 
     assert command[1] == "-m"
     assert command[2] == "terminal_agent_data_gen.agent.runtime"
@@ -25,13 +28,35 @@ def test_agent_models_json_points_provider_to_recorder(tmp_path: Path) -> None:
     config = AppConfig.defaults()
     agent_dir = tmp_path / "agent"
 
-    agent._write_models_json(config, "http://127.0.0.1:9999", agent_dir)
+    AGENT._write_models_json(config, "http://127.0.0.1:9999", agent_dir)
 
     data = (agent_dir / "models.json").read_text(encoding="utf-8")
     assert data.count("http://127.0.0.1:9999") == 1
     assert "TERMINAL_AGENT_RECORDER_API_KEY" in data
     assert '"maxTokens": 384000' in data
     assert '"thinkingFormat": "deepseek"' in data
+
+
+def test_agent_run_environment_isolates_user_paths(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    real_home = tmp_path / "real-home"
+    venv = tmp_path / ".venv"
+    real_home.mkdir()
+    env = {"HOME": str(real_home), "PATH": f"{real_home}/.local/bin:{venv}/bin:/usr/local/bin:/usr/bin"}
+
+    Agent._isolate_agent_user_environment(env, workspace)
+
+    assert env["HOME"] == str(workspace / ".agent-home")
+    assert env["PYTHONUSERBASE"] == str(workspace / ".agent-python-userbase")
+    assert env["XDG_CACHE_HOME"] == str(workspace / ".agent-cache")
+    assert env["TMPDIR"] == str(workspace / ".agent-tmp")
+    assert f"{real_home}/.local/bin" not in env["PATH"].split(":")
+    assert f"{venv}/bin" not in env["PATH"].split(":")
+    assert env["PATH"].split(":")[:2] == [
+        str(workspace / ".agent-python-userbase" / "bin"),
+        str(workspace / ".agent-home" / ".local" / "bin"),
+    ]
 
 
 def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) -> None:
@@ -58,6 +83,60 @@ def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) 
     assert "Project Context" not in system_prompt
     assert "Current date:" not in system_prompt
     assert "Pi documentation" not in system_prompt
+    assert "{cwd}" not in system_prompt
+
+
+def test_bash_only_agent_rollout_metadata_has_only_bash_tool(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.agent.path = "terminal_agent_data_gen/agent/agents/bash_only.py"
+    task = _task(tmp_path)
+
+    metadata = _build_harness(config).rollout_metadata(task, config, tmp_path / "rollout")
+
+    assert metadata["tool_names_resolved"] == ["bash"]
+    assert metadata["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/bash_only.py")
+    assert metadata["definition"]["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/bash_only.py")
+    assert [tool["name"] for tool in metadata["definition"]["tools"]] == ["bash"]
+    assert [tool["function"]["name"] for tool in metadata["tools_resolved"]] == ["bash"]
+    system_prompt = metadata["system_prompt_resolved"]
+    assert system_prompt == BASH_ONLY_SYSTEM_PROMPT.replace("{cwd}", str(task.workspace_dir))
+    assert "Bash is your only tool." in system_prompt
+    assert "- read:" not in system_prompt
+    assert "- edit:" not in system_prompt
+    assert "- write:" not in system_prompt
+    assert f"Current working directory: {task.workspace_dir}" in system_prompt
+    assert "{cwd}" not in system_prompt
+
+
+def test_todo_agent_rollout_metadata_has_default_tools_and_update_plan(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.agent.path = "terminal_agent_data_gen/agent/agents/todo.py"
+    task = _task(tmp_path)
+
+    metadata = _build_harness(config).rollout_metadata(task, config, tmp_path / "rollout")
+
+    assert metadata["tool_names_resolved"] == ["read", "bash", "edit", "write", "update_plan"]
+    assert metadata["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/todo.py")
+    assert metadata["definition"]["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/todo.py")
+    assert [tool["name"] for tool in metadata["definition"]["tools"]] == ["read", "bash", "edit", "write", "update_plan"]
+    assert [tool["function"]["name"] for tool in metadata["tools_resolved"]] == ["read", "bash", "edit", "write", "update_plan"]
+    update_plan = metadata["tools_resolved"][-1]["function"]
+    assert "Complex multistep tasks" in update_plan["description"]
+    assert "Few-shot examples" in update_plan["description"]
+    assert "Run the build and fix any type errors" in update_plan["description"]
+    assert update_plan["parameters"]["properties"]["plan"]["description"] == "The list of steps"
+    assert update_plan["parameters"]["properties"]["explanation"]["description"] == "Optional explanation for creating or changing the plan"
+    status = update_plan["parameters"]["properties"]["plan"]["items"]["properties"]["status"]
+    assert status["enum"] == ["pending", "in_progress", "completed"]
+    assert status["description"] == "One of: pending, in_progress, completed"
+    system_prompt = metadata["system_prompt_resolved"]
+    assert system_prompt == TODO_SYSTEM_PROMPT.replace("{cwd}", str(task.workspace_dir))
+    assert "Task decomposition:" in system_prompt
+    assert "Use update_plan for non-trivial" in system_prompt
+    assert "Todo examples:" in system_prompt
+    assert "User asks for a dark mode toggle" in system_prompt
+    assert "High-quality plan examples:" in system_prompt
+    assert f"Current working directory: {task.workspace_dir}" in system_prompt
     assert "{cwd}" not in system_prompt
 
 
@@ -293,7 +372,7 @@ def test_agent_replays_reasoning_content_for_deepseek_tool_calls(tmp_path: Path)
 def test_agent_tools_execute_with_default_result_text(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    tools = {tool.name: tool for tool in agent.build_tool_definitions(workspace)}
+    tools = {tool.name: tool for tool in AGENT.build_tool_definitions(workspace)}
 
     write_result = tools["write"].execute({"path": "a.txt", "content": "one\ntwo\n"})
     assert write_result["content"][0]["text"] == "Successfully wrote 8 bytes to a.txt"
@@ -304,6 +383,38 @@ def test_agent_tools_execute_with_default_result_text(tmp_path: Path) -> None:
     edit_result = tools["edit"].execute({"path": "a.txt", "edits": [{"oldText": "two", "newText": "three"}]})
     assert edit_result["content"][0]["text"] == "Successfully replaced 1 block(s) in a.txt."
     assert (workspace / "a.txt").read_text(encoding="utf-8") == "one\nthree\n"
+
+
+def test_update_plan_tool_records_plan_details_and_validates_active_item(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    tools = {tool.name: tool for tool in TODO_AGENT.build_tool_definitions(workspace)}
+
+    result = tools["update_plan"].execute(
+        {
+            "explanation": "Implementation needs multiple phases.",
+            "plan": [
+                {"step": "Inspect agent surface", "status": "completed"},
+                {"step": "Add todo tool", "status": "in_progress"},
+                {"step": "Run tests", "status": "pending"},
+            ],
+        }
+    )
+
+    assert result["content"][0]["text"] == "Plan updated"
+    assert result["details"]["counts"] == {"completed": 1, "in_progress": 1, "pending": 1}
+    assert result["details"]["explanation"] == "Implementation needs multiple phases."
+    assert result["details"]["plan"][0] == {"step": "Inspect agent surface", "status": "completed"}
+
+    with pytest.raises(ValueError, match="At most one plan item can be in_progress"):
+        tools["update_plan"].execute(
+            {
+                "plan": [
+                    {"step": "First active task", "status": "in_progress"},
+                    {"step": "Second active task", "status": "in_progress"},
+                ]
+            }
+        )
 
 
 def test_agent_compaction_serializer_matches_default_format() -> None:

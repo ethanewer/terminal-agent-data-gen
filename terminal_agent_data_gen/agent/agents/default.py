@@ -85,8 +85,6 @@ AGENT = Agent(
     ],
 )
 
-agent = AGENT
-
 
 class DefaultAgentHarness(AgentHarness):
     def metadata(self) -> dict:

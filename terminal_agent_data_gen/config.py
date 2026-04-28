@@ -45,12 +45,12 @@ DEEPSEEK_MODEL_DEFAULTS: dict[str, dict[str, Any]] = {
 class DatasetConfig:
     repo_id: str = "nvidia/Nemotron-Terminal-Synthetic-Tasks"
     revision: str = "main"
-    archive_path: str = "skill_based/easy.tar.gz"
+    archive_path: str = "skill_based/medium_shard2.tar.gz"
     cache_dir: str = ".cache/huggingface"
-    task_limit: int = 3
+    task_limit: int = 256
     category: str | None = None
     task_ids: list[str] = field(default_factory=list)
-    shuffle: bool = False
+    shuffle: bool = True
     seed: int = 0
 
 
@@ -96,14 +96,19 @@ class RecorderConfig:
     output_dir: str = "runs"
     forward_timeout_seconds: int = 3600
     record_stream_text_preview: bool = True
+    record_body_base64: bool = True
+    record_request_body_json: bool = True
+    record_api_calls_in_rollouts: bool = True
 
 
 @dataclass
 class RunConfig:
     env_file: str = "../.env"
     id_prefix: str = "run"
-    concurrency: int = 1
+    concurrency: int = 128
     rollouts_per_task: int = 1
+    workspace_root: str | None = None
+    cleanup_workspaces: bool = False
     prompt_template: str = (
         "Complete the terminal task below in the current workspace.\n\n"
         "Task ID: {task_id}\n\n"
@@ -112,7 +117,7 @@ class RunConfig:
         "Treat the current directory as /app; when the task mentions /app/path, use ./path in this workspace. "
         "Task metadata and tests, when present, are under .task/."
     )
-    verify: bool = False
+    verify: bool = True
     stop_on_error: bool = False
 
 

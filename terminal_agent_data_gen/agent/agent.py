@@ -55,7 +55,7 @@ class Agent:
     @classmethod
     def from_config(cls, config: Any, base_agent: "Agent | None" = None) -> "Agent":
         if base_agent is None:
-            from terminal_agent_data_gen.agent.agents.default import agent as base_agent
+            from terminal_agent_data_gen.agent.agents.default import AGENT as base_agent
         return base_agent.configured(config)
 
     def to_dict(self) -> dict[str, Any]:
@@ -175,6 +175,7 @@ class Agent:
         env["TERMINAL_AGENT_CONFIG_DIR"] = str(agent_config_dir)
         env["TERMINAL_AGENT_TELEMETRY"] = "0"
         env["TERMINAL_AGENT_RECORDER_API_KEY"] = "record-only"
+        self._isolate_agent_user_environment(env, task.workspace_dir)
 
         started_at = utc_now()
         start_ms = monotonic_ms()
@@ -298,6 +299,35 @@ class Agent:
 
     def _definition_from_config(self, config: AppConfig) -> "Agent":
         return self.configured(config.agent)
+
+    @staticmethod
+    def _isolate_agent_user_environment(env: dict[str, str], workspace_dir: Path) -> None:
+        home = workspace_dir / ".agent-home"
+        user_base = workspace_dir / ".agent-python-userbase"
+        cache = workspace_dir / ".agent-cache"
+        tmp = workspace_dir / ".agent-tmp"
+        for path in (home, user_base, cache, tmp):
+            path.mkdir(parents=True, exist_ok=True)
+
+        original_home = env.get("HOME")
+        original_path = env.get("PATH", "")
+        filtered_path_parts = []
+        for value in original_path.split(os.pathsep):
+            if not value:
+                continue
+            if original_home and Path(value) == Path(original_home) / ".local" / "bin":
+                continue
+            if Path(value).name == "bin" and Path(value).parent.name == ".venv":
+                continue
+            filtered_path_parts.append(value)
+
+        env["HOME"] = str(home)
+        env["PYTHONUSERBASE"] = str(user_base)
+        env["XDG_CACHE_HOME"] = str(cache)
+        env["PIP_CACHE_DIR"] = str(cache / "pip")
+        env["UV_CACHE_DIR"] = str(cache / "uv")
+        env["TMPDIR"] = str(tmp)
+        env["PATH"] = os.pathsep.join([str(user_base / "bin"), str(home / ".local" / "bin"), *filtered_path_parts])
 
     @staticmethod
     def _task_payload(task: TaskSpec) -> dict[str, Any]:

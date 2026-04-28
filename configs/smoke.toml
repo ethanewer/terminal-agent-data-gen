@@ -1,8 +1,9 @@
 [dataset]
 repo_id = "nvidia/Nemotron-Terminal-Synthetic-Tasks"
-archive_path = "skill_based/easy.tar.gz"
-task_limit = 3
-shuffle = false
+archive_path = "skill_based/medium_shard2.tar.gz"
+task_limit = 8
+shuffle = true
+seed = 0
 
 [model]
 provider = "deepseek"
@@ -26,6 +27,6 @@ output_dir = "runs"
 
 [run]
 env_file = "../.env"
-concurrency = 1
-verify = false
+concurrency = 8
+verify = true
 stop_on_error = false

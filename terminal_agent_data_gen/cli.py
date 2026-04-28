@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--timeout-seconds", type=int, help="Override per-rollout harness timeout")
     run.add_argument("--verify", action="store_true", help="Run task verifier after each rollout")
     run.add_argument("--no-verify", action="store_true", help="Skip task verifier after each rollout")
+    run.add_argument("--smoke", action="store_true", help="Run the small debugging profile: 8 verified tasks at concurrency 8")
     run.add_argument("--dry-run", action="store_true", help="Prepare tasks and metadata without calling the harness/API")
 
     inspect = subparsers.add_parser("inspect-config", help="Print the resolved config")
@@ -43,6 +44,10 @@ def main(argv: list[str] | None = None) -> None:
         args.command = "run"
 
     config = load_config(getattr(args, "config", None))
+    if getattr(args, "smoke", False):
+        config.dataset.task_limit = 8
+        config.run.concurrency = 8
+        config.run.verify = True
     if getattr(args, "limit", None) is not None:
         config.dataset.task_limit = args.limit
     if getattr(args, "archive", None):

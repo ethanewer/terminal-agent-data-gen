@@ -3,7 +3,28 @@ from pathlib import Path
 from terminal_agent_data_gen.config import load_config
 
 
-def test_load_config_applies_model_specific_defaults(tmp_path: Path) -> None:
+def test_default_config_is_medium_benchmark() -> None:
+    config = load_config()
+
+    assert config.dataset.archive_path == "skill_based/medium_shard2.tar.gz"
+    assert config.dataset.task_limit == 256
+    assert config.dataset.shuffle is True
+    assert config.run.concurrency == 128
+    assert config.run.verify is True
+
+
+def test_smoke_config_is_verified_medium_debug_profile() -> None:
+    config = load_config(Path("configs/smoke.toml"))
+
+    assert config.dataset.archive_path == "skill_based/medium_shard2.tar.gz"
+    assert config.dataset.task_limit == 8
+    assert config.dataset.shuffle is True
+    assert config.run.concurrency == 8
+    assert config.run.verify is True
+
+
+def test_load_config_applies_model_specific_defaults(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     env_file = tmp_path / ".env"
     env_file.write_text("DEEPSEEK_API_KEY=secret\n", encoding="utf-8")
     config_file = tmp_path / "config.toml"

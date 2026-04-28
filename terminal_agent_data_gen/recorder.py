@@ -37,10 +37,20 @@ DEFAULT_ACTIVE_KEY = "__default__"
 
 
 class RecorderStore:
-    def __init__(self, run_dir: Path):
+    def __init__(
+        self,
+        run_dir: Path,
+        *,
+        record_body_base64: bool = True,
+        record_request_body_json: bool = True,
+        record_api_calls_in_rollouts: bool = True,
+    ):
         self.run_dir = run_dir
         self.api_calls_path = run_dir / "api_calls.jsonl"
         self.rollouts_path = run_dir / "rollouts.jsonl"
+        self.record_body_base64 = record_body_base64
+        self.record_request_body_json = record_request_body_json
+        self.record_api_calls_in_rollouts = record_api_calls_in_rollouts
         self._lock = threading.Lock()
         self._active_rollouts: dict[str, dict[str, Any]] = {}
         self._call_sequence = 0
@@ -75,19 +85,28 @@ class RecorderStore:
             call = copy.deepcopy(call)
             call["sequence"] = self._call_sequence
             active = self._active_rollouts.get(active_key or DEFAULT_ACTIVE_KEY)
+            conversation = None
             if active is not None:
                 call["rollout_id"] = active["rollout_id"]
                 if _call_has_chat_messages(call):
                     conversation = self._conversation_for_call(active, call)
-                    conversation["api_calls"].append(call)
                     call["conversation_id"] = conversation["conversation_id"]
                 else:
                     call["conversation_id"] = None
-                    active["non_chat_api_calls"].append(call)
             else:
                 call["rollout_id"] = None
                 call["conversation_id"] = None
-            append_jsonl(self.api_calls_path, call)
+            stored_call = self._stored_call(call)
+            if active is not None:
+                if conversation is not None:
+                    conversation["api_calls"].append(
+                        stored_call if self.record_api_calls_in_rollouts else self._compact_call(call)
+                    )
+                elif self.record_api_calls_in_rollouts:
+                    active["non_chat_api_calls"].append(stored_call)
+                else:
+                    active["non_chat_api_calls"].append(self._compact_call(call))
+            append_jsonl(self.api_calls_path, stored_call)
 
     def finish_rollout(
         self,
@@ -148,6 +167,34 @@ class RecorderStore:
             tools = body.get("tools")
             if isinstance(tools, list):
                 conversation["tools"] = copy.deepcopy(tools)
+
+    def _stored_call(self, call: dict[str, Any]) -> dict[str, Any]:
+        stored = copy.deepcopy(call)
+        request = stored.get("request")
+        if isinstance(request, dict):
+            if not self.record_request_body_json:
+                request["body_json"] = None
+            if not self.record_body_base64:
+                request["body_base64"] = None
+        response = stored.get("response")
+        if isinstance(response, dict) and not self.record_body_base64:
+            response["body_base64"] = None
+            response.pop("chunks_base64", None)
+        return stored
+
+    @staticmethod
+    def _compact_call(call: dict[str, Any]) -> dict[str, Any]:
+        response = call.get("response") if isinstance(call.get("response"), dict) else {}
+        return {
+            "call_id": call.get("call_id"),
+            "sequence": call.get("sequence"),
+            "started_at": call.get("started_at"),
+            "ended_at": call.get("ended_at"),
+            "method": call.get("method"),
+            "path": call.get("path"),
+            "status_code": response.get("status_code"),
+            "stream": response.get("stream"),
+        }
 
 
 def _messages_are_prefix(previous: list[Any] | None, current: list[Any] | None) -> bool:
@@ -300,7 +347,16 @@ def create_app(config: AppConfig, store: RecorderStore, active_key: str | None =
                 background=BackgroundTask(forward_response.aclose),
             )
 
-        response_body = await forward_response.aread()
+        try:
+            response_body = await forward_response.aread()
+        except Exception as exc:
+            await forward_response.aclose()
+            call = _base_call_record(request, body_bytes, body_json, {"error": repr(exc)}, 599, dict(forward_response.headers))
+            call["started_at"] = started_at
+            call["ended_at"] = utc_now()
+            call["error"] = repr(exc)
+            store.record_call(call, active_key)
+            return JSONResponse({"error": {"message": str(exc), "type": "recorder_forward_error"}}, status_code=502)
         await forward_response.aclose()
         response_json = _parse_json(response_body)
         response_value: Any = response_json if response_json is not None else {"body_base64": b64(response_body)}

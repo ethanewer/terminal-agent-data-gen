@@ -48,7 +48,12 @@ def run_generation(config: AppConfig, dry_run: bool = False) -> Path:
     if not api_key:
         raise RuntimeError(f"Missing API key in env var {config.model.api_key_env}; checked {config.run.env_file}")
 
-    store = RecorderStore(run_dir)
+    store = RecorderStore(
+        run_dir,
+        record_body_base64=config.recorder.record_body_base64,
+        record_request_body_json=config.recorder.record_request_body_json,
+        record_api_calls_in_rollouts=config.recorder.record_api_calls_in_rollouts,
+    )
     successes = 0
     failures = 0
     concurrency = max(1, int(config.run.concurrency))
@@ -118,7 +123,10 @@ def _run_one_task(run_id: str, run_dir: Path, config: AppConfig, store: Recorder
             cwd=str(task.workspace_dir),
             error=repr(exc),
         )
-    return store.finish_rollout(run_id, harness_result.to_dict(), verification, active_key=rollout_id)
+    record = store.finish_rollout(run_id, harness_result.to_dict(), verification, active_key=rollout_id)
+    if config.run.cleanup_workspaces:
+        shutil.rmtree(task.workspace_dir, ignore_errors=True)
+    return record
 
 
 def _build_harness(config: AppConfig) -> AgentHarness:

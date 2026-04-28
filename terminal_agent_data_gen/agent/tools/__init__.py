@@ -24,6 +24,7 @@ from .find import create_find_tool
 from .grep import create_grep_tool
 from .ls import create_ls_tool
 from .read import create_read_tool
+from .todo import create_update_plan_tool
 from .write import create_write_tool
 
 
@@ -209,6 +210,47 @@ def Ls(
     )
 
 
+def UpdatePlan(
+    *,
+    tool_description: str,
+    explanation_description: str,
+    plan_description: str,
+    step_description: str,
+    status_description: str,
+    tool_name: str = "update_plan",
+) -> Tool:
+    return Tool(
+        kind="update_plan",
+        name=tool_name,
+        description=tool_description,
+        parameters={
+            "type": "object",
+            "required": ["plan"],
+            "properties": {
+                "explanation": {"type": "string", "description": explanation_description},
+                "plan": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["step", "status"],
+                        "properties": {
+                            "step": {"type": "string", "description": step_description},
+                            "status": {
+                                "type": "string",
+                                "enum": ["pending", "in_progress", "completed"],
+                                "description": status_description,
+                            },
+                        },
+                        "additionalProperties": False,
+                    },
+                    "description": plan_description,
+                },
+            },
+            "additionalProperties": False,
+        },
+    )
+
+
 TOOL_IMPLEMENTATIONS = {
     "read": create_read_tool,
     "bash": create_bash_tool,
@@ -217,6 +259,7 @@ TOOL_IMPLEMENTATIONS = {
     "grep": create_grep_tool,
     "find": create_find_tool,
     "ls": create_ls_tool,
+    "update_plan": create_update_plan_tool,
 }
 
 
@@ -238,6 +281,7 @@ __all__ = [
     "Read",
     "Tool",
     "ToolDefinition",
+    "UpdatePlan",
     "Write",
     "build_tool_definitions",
     "create_error_tool_result",

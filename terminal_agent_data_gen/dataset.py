@@ -65,6 +65,22 @@ class TaskCandidate:
     member_dir: str
 
 
+@dataclass(frozen=True)
+class _ExtractionRequest:
+    candidate: TaskCandidate
+    index: int
+    rollout_index: int
+
+
+@dataclass
+class _ExtractionContext:
+    request: _ExtractionRequest
+    instance_id: str
+    source_dir: Path
+    workspace_dir: Path
+    source_files: list[str] = field(default_factory=list)
+
+
 def download_archive(config: DatasetConfig) -> Path:
     cache_dir = Path(config.cache_dir) / config.repo_id.replace("/", "__") / config.revision
     archive_path = cache_dir / config.archive_path
@@ -118,14 +134,14 @@ def select_task_candidates(archive: Path, config: DatasetConfig) -> list[TaskCan
 def prepare_tasks(config: DatasetConfig, run_config: RunConfig, run_dir: Path) -> list[TaskSpec]:
     archive = download_archive(config)
     candidates = select_task_candidates(archive, config)
-    tasks: list[TaskSpec] = []
+    requests: list[_ExtractionRequest] = []
     index = 0
     rollouts_per_task = max(1, int(run_config.rollouts_per_task))
     for candidate in candidates:
         for rollout_index in range(1, rollouts_per_task + 1):
             index += 1
-            tasks.append(extract_task(archive, candidate, run_config, run_dir, index, rollout_index))
-    return tasks
+            requests.append(_ExtractionRequest(candidate=candidate, index=index, rollout_index=rollout_index))
+    return _extract_task_batch(archive, requests, run_config, run_dir)
 
 
 def extract_task(
@@ -136,46 +152,101 @@ def extract_task(
     index: int,
     rollout_index: int = 1,
 ) -> TaskSpec:
-    instance_id = candidate.task_id if rollout_index == 1 else f"{candidate.task_id}-r{rollout_index:03d}"
-    task_slug = f"{index:04d}-{instance_id}"
-    source_dir = run_dir / "tasks" / task_slug
-    workspace_dir = run_dir / "workspaces" / task_slug
-    source_dir.mkdir(parents=True, exist_ok=True)
-    workspace_dir.mkdir(parents=True, exist_ok=True)
+    request = _ExtractionRequest(candidate=candidate, index=index, rollout_index=rollout_index)
+    return _extract_task_batch(archive, [request], run_config, run_dir)[0]
 
-    source_files: list[str] = []
-    skipped_dirs = ["solution"]
+
+def _extract_task_batch(
+    archive: Path,
+    requests: list[_ExtractionRequest],
+    run_config: RunConfig,
+    run_dir: Path,
+) -> list[TaskSpec]:
+    if not requests:
+        return []
+
+    contexts: list[_ExtractionContext] = []
+    contexts_by_member_dir: dict[tuple[str, ...], list[_ExtractionContext]] = {}
+    prefix_lengths: set[int] = set()
+    for request in requests:
+        context = _build_extraction_context(request, run_config, run_dir)
+        contexts.append(context)
+        member_parts = PurePosixPath(request.candidate.member_dir).parts
+        contexts_by_member_dir.setdefault(member_parts, []).append(context)
+        prefix_lengths.add(len(member_parts))
+
+    sorted_prefix_lengths = sorted(prefix_lengths, reverse=True)
     with tarfile.open(archive, "r:gz") as tar:
-        seen_task = False
         for member in tar:
-            if not _is_under(member.name, candidate.member_dir):
-                if seen_task:
+            member_parts = PurePosixPath(member.name).parts
+            matched_contexts: list[_ExtractionContext] = []
+            rel_parts: tuple[str, ...] | None = None
+            for prefix_len in sorted_prefix_lengths:
+                contexts_for_prefix = contexts_by_member_dir.get(member_parts[:prefix_len])
+                if contexts_for_prefix is not None:
+                    matched_contexts = contexts_for_prefix
+                    rel_parts = member_parts[prefix_len:]
                     break
+            if not matched_contexts or rel_parts is None:
                 continue
-            seen_task = True
-            rel = _relative_member_path(member.name, candidate.member_dir)
-            if not rel.parts or rel.parts[0] == "solution":
+            if not rel_parts or rel_parts[0] == "solution":
                 continue
-            dest = source_dir / rel
+
+            rel = safe_relative_path("/".join(rel_parts))
             if member.isdir():
-                dest.mkdir(parents=True, exist_ok=True)
+                for context in matched_contexts:
+                    (context.source_dir / rel).mkdir(parents=True, exist_ok=True)
                 continue
             if not member.isfile():
                 continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
+
             extracted = tar.extractfile(member)
             if extracted is None:
                 continue
             data = extracted.read()
-            dest.write_bytes(data)
-            source_files.append(str(rel))
+            for context in matched_contexts:
+                dest = context.source_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                context.source_files.append(str(rel))
 
-    instruction = (source_dir / "instruction.md").read_text(encoding="utf-8")
-    task_toml = _read_task_toml(source_dir / "task.toml")
-    decoded_environment_files = _prepare_workspace(source_dir, workspace_dir)
+    return [_finalize_extracted_task(archive, context, run_config) for context in contexts]
+
+
+def _build_extraction_context(request: _ExtractionRequest, run_config: RunConfig, run_dir: Path) -> _ExtractionContext:
+    candidate = request.candidate
+    rollout_index = request.rollout_index
+    instance_id = candidate.task_id if rollout_index == 1 else f"{candidate.task_id}-r{rollout_index:03d}"
+    task_slug = f"{request.index:04d}-{instance_id}"
+    if run_config.workspace_root:
+        workspace_root = Path(run_config.workspace_root)
+        if not workspace_root.is_absolute():
+            workspace_root = (run_dir / workspace_root).resolve()
+        workspace_dir = workspace_root / run_dir.name / task_slug
+    else:
+        workspace_dir = run_dir / "workspaces" / task_slug
+    source_dir = run_dir / "tasks" / task_slug
+    source_dir.mkdir(parents=True, exist_ok=True)
+    workspace_dir.mkdir(parents=True, exist_ok=True)
+    return _ExtractionContext(
+        request=request,
+        instance_id=instance_id,
+        source_dir=source_dir,
+        workspace_dir=workspace_dir,
+    )
+
+
+def _finalize_extracted_task(archive: Path, context: _ExtractionContext, run_config: RunConfig) -> TaskSpec:
+    candidate = context.request.candidate
+    rollout_index = context.request.rollout_index
+    skipped_dirs = ["solution"]
+
+    instruction = (context.source_dir / "instruction.md").read_text(encoding="utf-8")
+    task_toml = _read_task_toml(context.source_dir / "task.toml")
+    decoded_environment_files = _prepare_workspace(context.source_dir, context.workspace_dir)
     prompt = run_config.prompt_template.format(
         task_id=candidate.task_id,
-        instance_id=instance_id,
+        instance_id=context.instance_id,
         rollout_index=rollout_index,
         category=candidate.category,
         instruction=instruction,
@@ -183,36 +254,21 @@ def extract_task(
     )
     return TaskSpec(
         task_id=candidate.task_id,
-        instance_id=instance_id,
+        instance_id=context.instance_id,
         rollout_index=rollout_index,
         category=candidate.category,
         archive_path=str(archive),
         archive_member_dir=candidate.member_dir,
-        source_dir=source_dir,
-        workspace_dir=workspace_dir,
+        source_dir=context.source_dir,
+        workspace_dir=context.workspace_dir,
         instruction=instruction,
         task_toml=task_toml,
-        source_files=sorted(source_files),
-        workspace_files=_list_files(workspace_dir),
+        source_files=sorted(context.source_files),
+        workspace_files=_list_files(context.workspace_dir),
         skipped_source_dirs=skipped_dirs,
         prompt=prompt,
         decoded_environment_files=decoded_environment_files,
     )
-
-
-def _is_under(member_name: str, parent_dir: str) -> bool:
-    member = PurePosixPath(member_name)
-    parent = PurePosixPath(parent_dir)
-    return member.parts[: len(parent.parts)] == parent.parts
-
-
-def _relative_member_path(member_name: str, parent_dir: str) -> Path:
-    member = PurePosixPath(member_name)
-    parent = PurePosixPath(parent_dir)
-    rel_parts = member.parts[len(parent.parts) :]
-    if not rel_parts:
-        return Path()
-    return safe_relative_path("/".join(rel_parts))
 
 
 def _read_task_toml(path: Path) -> dict[str, Any]:

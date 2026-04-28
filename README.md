@@ -6,35 +6,45 @@ DeepSeek V4.
 
 The default config uses:
 
-- dataset archive: `skill_based/easy.tar.gz`
+- dataset archive: `skill_based/medium_shard2.tar.gz`
+- task sample: 256 shuffled medium tasks
 - model: `deepseek-v4-flash`
 - thinking: enabled, `high`
 - harness: local modular Python terminal agent
-- first-run task limit: `3`
+- concurrency: 128
+- verification: enabled
 
 ## Quick Start
 
 The DeepSeek key is loaded from `../.env` via `DEEPSEEK_API_KEY`.
 
 ```bash
-uv run terminal-agent-data-gen inspect-config --config configs/smoke.toml
-uv run terminal-agent-data-gen run --config configs/smoke.toml --limit 1 --dry-run
-uv run terminal-agent-data-gen run --config configs/smoke.toml --limit 1
+uv run terminal-agent-data-gen inspect-config
+uv run terminal-agent-data-gen run --dry-run
+uv run terminal-agent-data-gen run
 ```
 
 Use `--dry-run` to download/select/extract tasks and write manifests without
 launching the harness or calling DeepSeek.
 
+For debugging, use the smoke profile. It runs 8 shuffled medium tasks with
+verification enabled:
+
+```bash
+uv run terminal-agent-data-gen run --smoke --dry-run
+uv run terminal-agent-data-gen run --smoke
+```
+
 ## Configuration
 
-Edit `configs/smoke.toml` or pass CLI overrides:
+The built-in defaults are the benchmark settings. Use `configs/smoke.toml`,
+`--smoke`, or direct CLI overrides for smaller debugging runs:
 
 ```bash
 uv run terminal-agent-data-gen run \
-  --config configs/smoke.toml \
   --archive skill_based/mixed/debugging.tar.gz \
-  --limit 3 \
-  --concurrency 2 \
+  --limit 8 \
+  --concurrency 8 \
   --rollouts-per-task 1 \
   --model deepseek-v4-pro \
   --thinking high
@@ -51,6 +61,12 @@ Important config sections:
 - `run`: env file, prompt template, concurrency, rollouts per task, verification,
   stop-on-error behavior.
 
+For large local benchmarks, `run.workspace_root` can place mutable rollout
+workspaces outside the artifact directory, and `run.cleanup_workspaces = true`
+removes each workspace after verification. The recorder also has optional
+space-saving flags: `record_body_base64`, `record_request_body_json`, and
+`record_api_calls_in_rollouts`. They default to full recording.
+
 Useful CLI overrides:
 
 - `--rollouts-per-task N`: repeat each selected dataset task with a unique
@@ -58,8 +74,41 @@ Useful CLI overrides:
   probes.
 - `--verify` / `--no-verify`: run or skip the local task verifier after each
   rollout.
+- `--smoke`: run the debugging profile: 8 shuffled medium tasks, concurrency 8,
+  verification enabled.
 - `--timeout-seconds N`: override the per-rollout harness timeout. The default
   is 1800 seconds.
+
+## Dataset Inventory
+
+The Hugging Face dataset currently exposes these task archives:
+
+| Archive | Tasks |
+| --- | ---: |
+| `skill_based/easy.tar.gz` | 44,969 |
+| `skill_based/medium_shard1.tar.gz` | 159,004 |
+| `skill_based/medium_shard2.tar.gz` | 44,745 |
+| `skill_based/mixed/data_processing.tar.gz` | 1,000 |
+| `skill_based/mixed/data_science.tar.gz` | 1,000 |
+| `skill_based/mixed/debugging.tar.gz` | 1,000 |
+| `skill_based/mixed/file_operations.tar.gz` | 997 |
+| `skill_based/mixed/scientific_computing.tar.gz` | 1,000 |
+| `skill_based/mixed/security.tar.gz` | 987 |
+
+Across all archives there are 254,702 task entries. The archives reuse
+`category/task_id` values heavily: there are 174,134 unique `category/task_id`
+pairs, and 44,928 of those IDs appear in more than one archive. Treat
+`category/task_id` as archive-local metadata, not as a globally unique task key.
+
+The overlap is not exact task duplication. A full scan of every `instruction.md`
+found 254,702 unique instruction hashes, with no duplicate instruction hashes
+within or across archives. When the same `category/task_id` appears in multiple
+archives, the task instruction differs.
+
+The default benchmark samples 256 shuffled tasks from
+`skill_based/medium_shard2.tar.gz`. Use `--archive`, `--limit`, `--task-id`,
+`--rollouts-per-task`, or `--smoke` to choose other subsets or repeat selected
+tasks.
 
 ## How Recording Works
 
@@ -101,6 +150,13 @@ to the chat API for that conversation. The exact request bytes are saved for
 each API call, and parsed JSON is retained for easy inspection. Non-stream API
 responses include the same raw-byte base64 and hash fields; streaming responses
 keep exact `chunks_base64` in order.
+
+When compact recording is enabled with `record_body_base64 = false`,
+`record_request_body_json = false`, or `record_api_calls_in_rollouts = false`,
+the recorder preserves rollout messages/tool definitions and response JSON while
+omitting duplicate raw payload fields and/or replacing per-rollout API-call
+copies with compact call metadata. This is useful for large comparisons where
+full raw recording would otherwise fill disk.
 
 Credentials are never written; auth headers are redacted and the harness
 receives only a dummy key for the local recorder.
@@ -170,6 +226,64 @@ Environment files that are stored as base64-encoded binary fixtures are decoded
 when their decoded bytes match the expected file magic, such as ZIP or gzip.
 Text challenge data is left unchanged.
 
+## Agent Comparison
+
+These runs compare the three local agent definitions on the default 256-task
+medium subset from `skill_based/medium_shard2.tar.gz`, using
+`deepseek-v4-flash`, thinking `high`, concurrency `128`, verification enabled,
+and the same shuffled task order. The comparison used isolated workspaces under
+`/tmp/terminal-agent-data-gen-agent-compare-workspaces`. The bash-only and todo
+runs used compact recording and workspace cleanup to avoid disk exhaustion; the
+model-facing prompts, tool schemas, task set, verifier, timeout, and concurrency
+were unchanged.
+
+An earlier non-isolated attempt was discarded because agent shell commands were
+able to mutate shared user/package directories. The benchmark below uses the
+isolated reruns only.
+
+| Agent | Tools | Harness | Verification | Pass rate | Median | P90 | Wall time |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| `default.py` | `read`, `bash`, `edit`, `write` | 255 success, 1 timeout | 82 pass, 99 fail, 75 skipped | 32.0% of all tasks, 45.3% checked | 245.6s | 648.4s | 34.4m |
+| `bash_only.py` | `bash` | 255 success, 1 timeout | 143 pass, 113 fail | 55.9% | 252.6s | 584.0s | 35.4m |
+| `todo.py` | `read`, `bash`, `edit`, `write`, `update_plan` | 254 success, 2 timeout | 129 pass, 127 fail | 50.4% | 224.7s | 526.3s | 36.1m |
+
+Observed tool behavior:
+
+- `bash_only.py` exposed only the bash tool and had the best verifier pass rate.
+- `todo.py` called `update_plan` in 251/256 rollouts, 1050 calls total, with no
+  detected plan validation errors.
+- The todo tool description includes concrete few-shot examples, and its schema
+  uses `plan` description `The list of steps` and status enum
+  `pending`, `in_progress`, `completed`.
+- Recorded API statuses were: default 10,956 HTTP 200 and 1 HTTP 413;
+  bash-only 9,290 HTTP 200 and 1 HTTP 500; todo 10,067 HTTP 200 and
+  11 HTTP 599 transport errors.
+- `default.py` produced 75 verifier skips even though all selected task
+  manifests included tests. The skipped records had missing verifier files at
+  verification time, so compare it using both all-task and checked-task pass
+  rates.
+
+Passes by task category:
+
+| Category | Tasks | `default.py` | `bash_only.py` | `todo.py` |
+| --- | ---: | ---: | ---: | ---: |
+| data_processing | 29 | 14 | 21 | 19 |
+| data_querying | 37 | 13 | 16 | 21 |
+| data_science | 31 | 13 | 21 | 20 |
+| debugging | 18 | 1 | 8 | 6 |
+| dependency_management | 23 | 2 | 3 | 2 |
+| file_operations | 24 | 8 | 17 | 13 |
+| scientific_computing | 36 | 17 | 26 | 25 |
+| security | 29 | 5 | 12 | 9 |
+| software_engineering | 29 | 9 | 19 | 14 |
+
+Local artifact directories for this comparison (under ignored `runs/`):
+
+- `runs/agent-compare-20260428-isolated/default/run-2026-04-28T040216350Z-f8bc0dee`
+- `runs/agent-compare-20260428-isolated/bash_only/run-2026-04-28T044845103Z-34dc4268`
+- `runs/agent-compare-20260428-isolated/todo/run-2026-04-28T052504913Z-6ad3e933`
+- `runs/agent-compare-20260428-isolated/comparison-summary.json`
+
 ## Concurrency Research
 
 These measurements were taken on this machine with the previous npm-backed Pi
@@ -229,15 +343,18 @@ Measured rollout runs:
 
 Recommended settings:
 
-- Use `--concurrency 128` for maximum clean data-generation throughput on this
-  machine.
-- Use `--concurrency 16 --verify` when you want verifier pass-rate measurements
-  with less local contention and less disk churn.
+- The built-in benchmark default uses `--concurrency 128`, verification
+  enabled, and 256 shuffled medium tasks.
+- Use `--smoke` or `--config configs/smoke.toml` for debugging. The smoke
+  profile uses 8 shuffled medium tasks with verification enabled.
+- Use lower concurrency, for example `--concurrency 16`, when you want
+  verifier pass-rate measurements with less local contention and less disk
+  churn.
 - For fair pass-rate comparisons, keep the total rollout count and task mix the
   same across conditions. For example, compare 128 rollouts at concurrency 16
   against 128 rollouts at concurrency 128, not 128 against 16.
-- Consider `--no-verify` during high-throughput generation and run verification
-  as a separate pass if verifier throughput or resource isolation matters.
+- Use `--no-verify` only when intentionally collecting unverified high-throughput
+  rollouts or when verification will be run separately.
 
 Operational notes:
 
