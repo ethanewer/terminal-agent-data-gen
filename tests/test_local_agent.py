@@ -1,17 +1,21 @@
 from pathlib import Path
 
+import pytest
+
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
-from terminal_agent_data_gen.harnesses.agent import Agent, LocalAgentRuntime, build_tool_definitions, serialize_conversation
+from terminal_agent_data_gen.harnesses.agent import Agent
+from terminal_agent_data_gen.harnesses.compactors.default import CompactionContext, compact_conversation, serialize_conversation
 from terminal_agent_data_gen.harnesses.default import SYSTEM_PROMPT, DefaultAgentHarness, agent
+from terminal_agent_data_gen.harnesses.runtime import Runtime
 from terminal_agent_data_gen.harnesses.tools import Bash, Read
 
 
 def test_agent_command_uses_local_python_child(tmp_path: Path) -> None:
-    command = DefaultAgentHarness()._build_command(tmp_path / "input.json")
+    command = agent._build_command(tmp_path / "input.json")
 
     assert command[1] == "-m"
-    assert command[2] == "terminal_agent_data_gen.harnesses.agent"
+    assert command[2] == "terminal_agent_data_gen.harnesses.runtime"
     assert "--child" in command
     assert "npx" not in command
 
@@ -20,7 +24,7 @@ def test_agent_models_json_points_provider_to_recorder(tmp_path: Path) -> None:
     config = AppConfig.defaults()
     agent_dir = tmp_path / "agent"
 
-    DefaultAgentHarness()._write_models_json(config, "http://127.0.0.1:9999", agent_dir)
+    agent._write_models_json(config, "http://127.0.0.1:9999", agent_dir)
 
     data = (agent_dir / "models.json").read_text(encoding="utf-8")
     assert data.count("http://127.0.0.1:9999") == 1
@@ -39,6 +43,7 @@ def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) 
     assert metadata["definition"]["name"] == "default-terminal-agent"
     assert "allowed_tools" not in metadata["definition"]
     assert "append_system_prompt" not in metadata["definition"]
+    assert metadata["definition"]["compactor"] == "terminal_agent_data_gen.harnesses.compactors.default.compact_conversation"
     assert [tool["name"] for tool in metadata["definition"]["tools"]] == ["read", "bash", "edit", "write"]
     assert [tool["function"]["name"] for tool in metadata["tools_resolved"]] == ["read", "bash", "edit", "write"]
     system_prompt = metadata["system_prompt_resolved"]
@@ -56,7 +61,7 @@ def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> Non
     config.model.thinking_enabled = True
     config.model.reasoning_effort = "xhigh"
     task = _task(tmp_path)
-    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
     try:
         payload = agent._build_chat_payload(
             [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
@@ -89,7 +94,7 @@ def test_config_allowed_tools_filters_default_tool_list(tmp_path: Path) -> None:
     config = AppConfig.defaults()
     config.agent.allowed_tools = ["read", "write"]
     task = _task(tmp_path)
-    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
     try:
         payload = agent._build_chat_payload(
             [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
@@ -113,7 +118,7 @@ def test_agent_definition_customizes_prompt_tools_and_descriptions(tmp_path: Pat
     config.agent.tool_descriptions = {"read": "Custom read tool description."}
     config.agent.tool_parameter_descriptions = {"read": {"path": "Custom read path description."}}
     task = _task(tmp_path)
-    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
     try:
         payload = agent._build_chat_payload(
             [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
@@ -137,7 +142,7 @@ def test_config_can_customize_tool_name(tmp_path: Path) -> None:
     config.agent.tool_names = {"bash": "shell"}
     config.agent.tool_parameter_descriptions = {"bash": {"command": "Custom command description."}}
     task = _task(tmp_path)
-    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
     try:
         payload = agent._build_chat_payload(
             [{"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1}],
@@ -172,7 +177,7 @@ def test_agent_can_be_defined_with_tool_classes_and_custom_names(tmp_path: Path)
             ),
         ],
     )
-    agent = LocalAgentRuntime(
+    agent = Runtime(
         task,
         config,
         "http://127.0.0.1:9",
@@ -203,7 +208,7 @@ def test_agent_can_be_defined_with_tool_classes_and_custom_names(tmp_path: Path)
 def test_agent_replays_reasoning_content_for_deepseek_tool_calls(tmp_path: Path) -> None:
     config = AppConfig.defaults()
     task = _task(tmp_path)
-    agent = LocalAgentRuntime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
     try:
         payload = agent._build_chat_payload(
             [
@@ -248,7 +253,7 @@ def test_agent_replays_reasoning_content_for_deepseek_tool_calls(tmp_path: Path)
 def test_agent_tools_execute_with_default_result_text(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    tools = {tool.name: tool for tool in build_tool_definitions(workspace, agent)}
+    tools = {tool.name: tool for tool in agent.build_tool_definitions(workspace)}
 
     write_result = tools["write"].execute({"path": "a.txt", "content": "one\ntwo\n"})
     assert write_result["content"][0]["text"] == "Successfully wrote 8 bytes to a.txt"
@@ -282,6 +287,57 @@ def test_agent_compaction_serializer_matches_default_format() -> None:
     assert "[Assistant thinking]: first\nsecond" in text
     assert 'write(path="x.json", content={"a":1})' in text
     assert "[Tool result]: onetwo" in text
+
+
+def test_default_compactor_rejects_assistant_tail() -> None:
+    history = [{"role": "assistant", "content": [{"type": "text", "text": "done"}]}]
+    context = CompactionContext(entries=[], settings={"reserveTokens": 100, "keepRecentTokens": 0}, chat_assistant=_summary_assistant)
+
+    with pytest.raises(ValueError, match="must not end with an assistant message"):
+        compact_conversation(history, context)
+
+
+def test_default_compactor_preserves_non_assistant_tail() -> None:
+    user = {"role": "user", "content": [{"type": "text", "text": "inspect"}], "timestamp": 1}
+    assistant = {
+        "role": "assistant",
+        "content": [{"type": "toolCall", "id": "call_1", "name": "read", "arguments": {"path": "a.txt"}}],
+        "usage": {"totalTokens": 1000},
+        "stopReason": "toolUse",
+        "timestamp": 2,
+    }
+    tool_result = {
+        "role": "toolResult",
+        "toolCallId": "call_1",
+        "toolName": "read",
+        "content": [{"type": "text", "text": "contents"}],
+        "timestamp": 3,
+    }
+    history = [user, assistant, tool_result]
+    entries = [
+        {"type": "message", "id": "u1", "message": user},
+        {"type": "message", "id": "a1", "message": assistant},
+        {"type": "message", "id": "t1", "message": tool_result},
+    ]
+    context = CompactionContext(entries=entries, settings={"reserveTokens": 100, "keepRecentTokens": 0}, chat_assistant=_summary_assistant)
+
+    compacted = compact_conversation(history, context)
+
+    assert history[-1]["role"] == "toolResult"
+    assert compacted is not None
+    assert compacted[-1]["role"] == "toolResult"
+    assert compacted[0]["role"] == "compactionSummary"
+    assert context.result is not None
+    assert context.result["firstKeptEntryId"] == "u1"
+
+
+def _summary_assistant(messages: list[dict], system_prompt: str, max_tokens: int) -> dict:
+    return {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "Summary"}],
+        "stopReason": "stop",
+        "timestamp": 1,
+    }
 
 
 def _task(tmp_path: Path) -> TaskSpec:

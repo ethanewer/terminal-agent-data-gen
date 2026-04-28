@@ -5,8 +5,9 @@ from pathlib import Path
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
 
-from .agent import Agent, LocalAgentHarness
+from .agent import Agent
 from .base import AgentHarness, HarnessResult
+from .compactors.default import compact_conversation
 from .tools import Bash, Edit, Read, Write
 
 
@@ -32,10 +33,11 @@ Guidelines:
 Current working directory: {cwd}"""
 
 
-agent = Agent(
+AGENT = Agent(
     name="default-terminal-agent",
     version="0.70.2",
     system_prompt=SYSTEM_PROMPT,
+    compactor=compact_conversation,
     tools=[
         Read(
             tool_description=(
@@ -84,13 +86,18 @@ agent = Agent(
     ],
 )
 
+agent = AGENT
 
-class DefaultAgentHarness(LocalAgentHarness, AgentHarness):
-    def __init__(self) -> None:
-        super().__init__(agent)
+
+class DefaultAgentHarness(AgentHarness):
+    def metadata(self) -> dict:
+        return AGENT.metadata()
+
+    def rollout_metadata(self, task: TaskSpec, config: AppConfig, rollout_dir: Path) -> dict:
+        return AGENT.rollout_metadata(task, config, rollout_dir)
 
     def run(self, task: TaskSpec, config: AppConfig, recorder_base_url: str, rollout_dir: Path) -> HarnessResult:
-        return super().run(task, config, recorder_base_url, rollout_dir)
+        return AGENT.run(task, config, recorder_base_url, rollout_dir)
 
 
 default: AgentHarness = DefaultAgentHarness()
