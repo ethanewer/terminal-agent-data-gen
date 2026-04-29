@@ -1,6 +1,7 @@
 import base64
 import json
 import threading
+from collections import UserDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import httpx
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.recorder import RecorderProxy
 from terminal_agent_data_gen.recorder import RecorderStore
+from terminal_agent_data_gen.sequence import SequenceLengthError, SequenceLengthValidator, encoded_length
 
 
 def test_recorder_splits_conversations_on_prefix_change(tmp_path: Path) -> None:
@@ -87,6 +89,145 @@ def test_recorder_can_store_compact_api_calls(tmp_path: Path) -> None:
     compact = rollout["conversations"][0]["api_calls"][0]
     assert set(compact) == {"call_id", "ended_at", "method", "path", "sequence", "started_at", "status_code", "stream"}
     assert compact["sequence"] == 1
+
+
+def test_recorder_records_sequence_length_with_custom_tokenizer(tmp_path: Path) -> None:
+    store = RecorderStore(tmp_path, sequence_validator=SequenceLengthValidator("fake-tokenizer", 16, tokenizer=_CharTokenizer()))
+    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "local"})
+    call = _call([{"role": "user", "content": "hi"}])
+    call["response"]["body"] = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+    store.record_call(call)
+    rollout = store.finish_rollout("run-1", {"status": "success"})
+
+    sequence_length = rollout["conversations"][0]["sequence_length"]
+    assert sequence_length["tokenizer"] == "fake-tokenizer"
+    assert sequence_length["promptTokens"] == 3
+    assert sequence_length["completionTokens"] == 2
+    assert sequence_length["totalTokens"] == 5
+    assert sequence_length["compliant"] is True
+
+
+def test_recorder_rejects_overlength_sequence(tmp_path: Path) -> None:
+    store = RecorderStore(tmp_path, sequence_validator=SequenceLengthValidator("fake-tokenizer", 4, tokenizer=_CharTokenizer()))
+    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "local"})
+    call = _call([{"role": "user", "content": "hi"}])
+    call["response"]["body"] = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+    try:
+        store.record_call(call)
+    except SequenceLengthError as exc:
+        assert exc.result.total_tokens == 5
+    else:  # pragma: no cover - assertion clarity
+        raise AssertionError("Expected overlength sequence to be rejected")
+
+    record = store.finish_rollout("run-1", {"status": "error"})
+    assert record["conversations"] == []
+
+
+def test_sequence_length_handles_mapping_tokenizer_outputs() -> None:
+    assert encoded_length(UserDict({"input_ids": [1, 2, 3]})) == 3
+
+
+def test_recorder_proxy_rejects_streaming_when_sequence_validation_enabled(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "real-key")
+    config = AppConfig.defaults()
+    config.model.base_url = "http://127.0.0.1:9"
+    store = RecorderStore(tmp_path, sequence_validator=SequenceLengthValidator("fake-tokenizer", 16, tokenizer=_CharTokenizer()))
+
+    store.begin_rollout("rollout-1", {"task_id": "t"}, config.model_metadata(), config.agent_metadata())
+    with RecorderProxy(config, store) as proxy:
+        response = httpx.post(
+            f"{proxy.base_url}/chat/completions",
+            json={"model": "deepseek-v4-flash", "messages": [{"role": "user", "content": "hello"}], "stream": True},
+            headers={"authorization": "Bearer dummy"},
+        )
+    rollout = store.finish_rollout("run-1", {"status": "success"})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["type"] == "sequence_length_streaming_unsupported"
+    assert rollout["conversations"] == []
+    recorded = rollout["non_chat_api_calls"][0]
+    assert recorded["sequence_violation"]["reason"] == "streaming_unsupported"
+    assert recorded["request"]["body_json"]["messages"][0]["content"] == "hello"
+    assert "hello" in base64.b64decode(recorded["request"]["body_base64"]).decode("utf-8")
+
+
+def test_recorder_proxy_rejects_overlength_request_and_records_request_body(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "real-key")
+    config = AppConfig.defaults()
+    config.model.base_url = "http://127.0.0.1:9"
+    store = RecorderStore(tmp_path, sequence_validator=SequenceLengthValidator("fake-tokenizer", 4, tokenizer=_CharTokenizer()))
+
+    store.begin_rollout("rollout-1", {"task_id": "t"}, config.model_metadata(), config.agent_metadata())
+    with RecorderProxy(config, store) as proxy:
+        response = httpx.post(
+            f"{proxy.base_url}/chat/completions",
+            json={"model": "deepseek-v4-flash", "messages": [{"role": "user", "content": "hello"}]},
+            headers={"authorization": "Bearer dummy"},
+        )
+    rollout = store.finish_rollout("run-1", {"status": "success"})
+    api_call = json.loads((tmp_path / "api_calls.jsonl").read_text(encoding="utf-8").splitlines()[0])
+
+    assert response.status_code == 413
+    assert response.json()["error"]["type"] == "sequence_length_exceeded"
+    assert rollout["conversations"] == []
+    assert rollout["non_chat_api_calls"][0]["sequence_violation"]["stage"] == "request"
+    assert api_call["request"]["body_json"]["messages"][0]["content"] == "hello"
+    assert "hello" in base64.b64decode(api_call["request"]["body_base64"]).decode("utf-8")
+
+
+def test_recorder_proxy_rejects_overlength_response_without_conversation(tmp_path: Path, monkeypatch) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("content-length", "0"))
+            self.rfile.read(length)
+            response = {
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            }
+            data = json.dumps(response).encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=backend.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "real-key")
+    config = AppConfig.defaults()
+    config.model.base_url = f"http://127.0.0.1:{backend.server_port}"
+    store = RecorderStore(tmp_path, sequence_validator=SequenceLengthValidator("fake-tokenizer", 4, tokenizer=_CharTokenizer()))
+
+    try:
+        store.begin_rollout("rollout-1", {"task_id": "t"}, config.model_metadata(), config.agent_metadata())
+        with RecorderProxy(config, store) as proxy:
+            response = httpx.post(
+                f"{proxy.base_url}/chat/completions",
+                json={"model": "deepseek-v4-flash", "messages": [{"role": "user", "content": "hi"}]},
+                headers={"authorization": "Bearer dummy"},
+            )
+        rollout = store.finish_rollout("run-1", {"status": "success"})
+    finally:
+        backend.shutdown()
+        thread.join(timeout=5)
+
+    assert response.status_code == 502
+    assert response.json()["error"]["type"] == "sequence_length_exceeded"
+    assert rollout["conversations"] == []
+    recorded = rollout["non_chat_api_calls"][0]
+    api_call = json.loads((tmp_path / "api_calls.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert recorded["sequence_violation"]["stage"] == "response"
+    assert recorded["request"]["body_json"]["messages"][0]["content"] == "hi"
+    assert "hi" in base64.b64decode(recorded["request"]["body_base64"]).decode("utf-8")
+    assert api_call["request"]["body_json"]["messages"][0]["content"] == "hi"
+    assert "hi" in base64.b64decode(api_call["request"]["body_base64"]).decode("utf-8")
 
 
 def test_recorder_proxy_forwards_and_records_chat_body(tmp_path: Path, monkeypatch) -> None:
@@ -224,3 +365,18 @@ def _call(messages: list[dict[str, str]]) -> dict:
         },
         "response": {"body": {"choices": []}},
     }
+
+
+class _CharTokenizer:
+    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, tools=None):
+        count = 1 if add_generation_prompt else 0
+        for message in messages:
+            content = message.get("content", "")
+            if isinstance(content, str):
+                count += len(content)
+            elif isinstance(content, list):
+                count += sum(len(block.get("text", "")) for block in content if isinstance(block, dict))
+        return [0] * count
+
+    def encode(self, text: str, add_special_tokens: bool = False):
+        return [0] * len(text)

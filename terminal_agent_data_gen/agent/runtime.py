@@ -15,7 +15,7 @@ from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
 
 from .agent import Agent
-from .compactors.default import CompactionContext, calculate_context_tokens, compaction_summary_content
+from .compactors.default import CompactionContext, compaction_summary_message_content, estimate_context_tokens, should_replay_reasoning_content
 from .tools import (
     ToolDefinition,
     create_error_tool_result,
@@ -35,6 +35,9 @@ EMPTY_USAGE = {
     "output": 0,
     "cacheRead": 0,
     "cacheWrite": 0,
+    "promptTokens": 0,
+    "completionTokens": 0,
+    "reasoningOutput": 0,
     "totalTokens": 0,
     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
 }
@@ -278,10 +281,20 @@ class Runtime:
         )
 
     def _check_compaction(self, assistant: dict[str, Any]) -> None:
-        settings = {"enabled": True, "reserveTokens": 16384, "keepRecentTokens": 20000}
         context_window = self.config.model.context_window
-        usage = assistant.get("usage") or EMPTY_USAGE
-        context_tokens = calculate_context_tokens(usage)
+        reserve_tokens = 16384
+        keep_recent_tokens = 20000
+        if context_window > 0:
+            reserve_tokens = min(reserve_tokens, max(512, context_window // 4))
+            keep_recent_tokens = min(keep_recent_tokens, max(1024, context_window // 2))
+        settings = {
+            "enabled": True,
+            "reserveTokens": reserve_tokens,
+            "keepRecentTokens": keep_recent_tokens,
+            "contextWindow": context_window,
+            "maxOutputTokens": self.config.model.max_tokens,
+        }
+        context_tokens = int(estimate_context_tokens(self.messages)["tokens"] or 0)
         if not settings["enabled"] or context_tokens <= context_window - settings["reserveTokens"]:
             return
         try:
@@ -397,7 +410,7 @@ def convert_messages_for_openai(messages: list[dict[str, Any]], system_prompt: s
     if system_prompt:
         params.append({"role": "system", "content": sanitize_surrogates(system_prompt)})
     transformed = transform_messages_for_replay(messages, config)
-    for msg in transformed:
+    for index, msg in enumerate(transformed):
         role = msg.get("role")
         if role == "user":
             content = msg.get("content")
@@ -428,7 +441,8 @@ def convert_messages_for_openai(messages: list[dict[str, Any]], system_prompt: s
                 for block in msg.get("content", [])
                 if block.get("type") == "thinking" and isinstance(block.get("thinking"), str) and block.get("thinking", "").strip()
             ]
-            if thinking_blocks:
+            replay_reasoning = should_replay_reasoning_content(transformed, index)
+            if thinking_blocks and replay_reasoning:
                 thinking_field = thinking_blocks[0].get("thinkingSignature") or "reasoning_content"
                 assistant_msg[thinking_field] = sanitize_surrogates("\n".join(block.get("thinking", "") for block in thinking_blocks))
             tool_calls = [block for block in msg.get("content", []) if block.get("type") == "toolCall"]
@@ -441,7 +455,7 @@ def convert_messages_for_openai(messages: list[dict[str, Any]], system_prompt: s
                     }
                     for call in tool_calls
                 ]
-            if config.model.thinking_enabled and assistant_msg.get("reasoning_content") is None:
+            if config.model.thinking_enabled and replay_reasoning and assistant_msg.get("reasoning_content") is None:
                 assistant_msg["reasoning_content"] = ""
             has_content = assistant_msg.get("content") not in (None, "")
             if has_content or assistant_msg.get("tool_calls"):
@@ -454,7 +468,7 @@ def convert_messages_for_openai(messages: list[dict[str, Any]], system_prompt: s
             params.append(
                 {
                     "role": "user",
-                    "content": [{"type": "text", "text": compaction_summary_content(msg.get("summary", ""))}],
+                    "content": [{"type": "text", "text": compaction_summary_message_content(msg)}],
                 }
             )
     return params
@@ -593,17 +607,29 @@ def parse_usage(raw: dict[str, Any] | None, config: AppConfig) -> dict[str, Any]
         return EMPTY_USAGE.copy()
     prompt_tokens = raw.get("prompt_tokens") or 0
     details = raw.get("prompt_tokens_details") or {}
-    reported_cached = details.get("cached_tokens") or raw.get("prompt_cache_hit_tokens") or 0
     cache_write = details.get("cache_write_tokens") or 0
-    cache_read = max(0, reported_cached - cache_write) if cache_write > 0 else reported_cached
-    input_tokens = max(0, prompt_tokens - cache_read - cache_write)
+    if "prompt_cache_hit_tokens" in raw or "prompt_cache_miss_tokens" in raw:
+        cache_read = raw.get("prompt_cache_hit_tokens") or 0
+        input_tokens = raw.get("prompt_cache_miss_tokens")
+        if input_tokens is None:
+            input_tokens = max(0, prompt_tokens - cache_read - cache_write)
+    else:
+        reported_cached = details.get("cached_tokens") or 0
+        cache_read = max(0, reported_cached - cache_write) if cache_write > 0 else reported_cached
+        input_tokens = max(0, prompt_tokens - cache_read - cache_write)
     output_tokens = raw.get("completion_tokens") or 0
+    completion_details = raw.get("completion_tokens_details") or {}
+    reasoning_output = completion_details.get("reasoning_tokens") or 0
+    total_tokens = raw.get("total_tokens") or input_tokens + output_tokens + cache_read + cache_write
     usage = {
         "input": input_tokens,
         "output": output_tokens,
         "cacheRead": cache_read,
         "cacheWrite": cache_write,
-        "totalTokens": input_tokens + output_tokens + cache_read + cache_write,
+        "promptTokens": prompt_tokens or input_tokens + cache_read + cache_write,
+        "completionTokens": output_tokens,
+        "reasoningOutput": reasoning_output,
+        "totalTokens": total_tokens,
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
     }
     pricing = config.model.pricing_per_million_tokens

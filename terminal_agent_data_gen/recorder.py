@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from .config import AppConfig
+from .sequence import SequenceLengthError, SequenceLengthValidator
 from .util import append_jsonl, b64, bytes_sha256, json_sha256, redact_headers, utc_now
 
 
@@ -44,6 +45,7 @@ class RecorderStore:
         record_body_base64: bool = True,
         record_request_body_json: bool = True,
         record_api_calls_in_rollouts: bool = True,
+        sequence_validator: SequenceLengthValidator | None = None,
     ):
         self.run_dir = run_dir
         self.api_calls_path = run_dir / "api_calls.jsonl"
@@ -51,6 +53,7 @@ class RecorderStore:
         self.record_body_base64 = record_body_base64
         self.record_request_body_json = record_request_body_json
         self.record_api_calls_in_rollouts = record_api_calls_in_rollouts
+        self.sequence_validator = sequence_validator
         self._lock = threading.Lock()
         self._active_rollouts: dict[str, dict[str, Any]] = {}
         self._call_sequence = 0
@@ -89,6 +92,7 @@ class RecorderStore:
             if active is not None:
                 call["rollout_id"] = active["rollout_id"]
                 if _call_has_chat_messages(call):
+                    self._validate_chat_call_sequence(call)
                     conversation = self._conversation_for_call(active, call)
                     call["conversation_id"] = conversation["conversation_id"]
                 else:
@@ -133,7 +137,7 @@ class RecorderStore:
         messages = body.get("messages") if isinstance(body, dict) and isinstance(body.get("messages"), list) else None
         conversations = active["conversations"]
         if not conversations:
-            conversation = self._new_conversation("initial", body, messages)
+            conversation = self._new_conversation("initial", body, messages, call.get("sequence_length"))
             conversations.append(conversation)
             active["_last_messages"] = copy.deepcopy(messages)
             return conversation
@@ -142,13 +146,19 @@ class RecorderStore:
         if messages is None or _messages_are_prefix(last_messages, messages):
             conversation = conversations[-1]
         else:
-            conversation = self._new_conversation("chat-prefix-change", body, messages)
+            conversation = self._new_conversation("chat-prefix-change", body, messages, call.get("sequence_length"))
             conversations.append(conversation)
-        self._update_conversation_chat_state(conversation, body, messages)
+        self._update_conversation_chat_state(conversation, body, messages, call.get("sequence_length"))
         active["_last_messages"] = copy.deepcopy(messages)
         return conversation
 
-    def _new_conversation(self, reason: str, body: Any, messages: list[Any] | None) -> dict[str, Any]:
+    def _new_conversation(
+        self,
+        reason: str,
+        body: Any,
+        messages: list[Any] | None,
+        sequence_length: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         conversation = {
             "conversation_id": str(uuid.uuid4()),
             "started_at": utc_now(),
@@ -158,15 +168,39 @@ class RecorderStore:
             "tools": None,
             "api_calls": [],
         }
-        self._update_conversation_chat_state(conversation, body, messages)
+        self._update_conversation_chat_state(conversation, body, messages, sequence_length)
         return conversation
 
-    def _update_conversation_chat_state(self, conversation: dict[str, Any], body: Any, messages: list[Any] | None) -> None:
+    def _update_conversation_chat_state(
+        self,
+        conversation: dict[str, Any],
+        body: Any,
+        messages: list[Any] | None,
+        sequence_length: dict[str, Any] | None = None,
+    ) -> None:
         conversation["messages"] = copy.deepcopy(messages or [])
+        if sequence_length is not None:
+            conversation["sequence_length"] = copy.deepcopy(sequence_length)
         if isinstance(body, dict):
             tools = body.get("tools")
             if isinstance(tools, list):
                 conversation["tools"] = copy.deepcopy(tools)
+
+    def _validate_chat_call_sequence(self, call: dict[str, Any]) -> None:
+        if not self.sequence_validator:
+            return
+        existing = call.get("sequence_length")
+        if isinstance(existing, dict):
+            if existing.get("compliant", True) and existing.get("stage") == "response":
+                return
+            self.sequence_validator.validate_call(call["request"]["body_json"], call.get("response", {}).get("body"))
+            return
+        body = call.get("request", {}).get("body_json")
+        if not isinstance(body, dict):
+            return
+        response = call.get("response", {}).get("body")
+        result = self.sequence_validator.validate_call(body, response)
+        call["sequence_length"] = result.to_dict()
 
     def _stored_call(self, call: dict[str, Any]) -> dict[str, Any]:
         stored = copy.deepcopy(call)
@@ -185,7 +219,7 @@ class RecorderStore:
     @staticmethod
     def _compact_call(call: dict[str, Any]) -> dict[str, Any]:
         response = call.get("response") if isinstance(call.get("response"), dict) else {}
-        return {
+        compact = {
             "call_id": call.get("call_id"),
             "sequence": call.get("sequence"),
             "started_at": call.get("started_at"),
@@ -195,6 +229,9 @@ class RecorderStore:
             "status_code": response.get("status_code"),
             "stream": response.get("stream"),
         }
+        if call.get("sequence_length") is not None:
+            compact["sequence_length"] = call.get("sequence_length")
+        return compact
 
 
 def _messages_are_prefix(previous: list[Any] | None, current: list[Any] | None) -> bool:
@@ -206,6 +243,8 @@ def _messages_are_prefix(previous: list[Any] | None, current: list[Any] | None) 
 
 
 def _call_has_chat_messages(call: dict[str, Any]) -> bool:
+    if call.get("sequence_violation"):
+        return False
     body = call.get("request", {}).get("body_json")
     return isinstance(body, dict) and isinstance(body.get("messages"), list)
 
@@ -295,6 +334,34 @@ def create_app(config: AppConfig, store: RecorderStore, active_key: str | None =
     async def proxy(request: Request) -> Response:
         body_bytes = await request.body()
         body_json = _parse_json(body_bytes)
+        request_sequence_length: dict[str, Any] | None = None
+        if store.sequence_validator and store.sequence_validator.is_chat_request(body_json):
+            if isinstance(body_json, dict) and body_json.get("stream"):
+                body = {
+                    "error": {
+                        "message": "Streaming chat requests are not supported when max_sequence_length validation is enabled.",
+                        "type": "sequence_length_streaming_unsupported",
+                    }
+                }
+                call = _base_call_record(
+                    request,
+                    body_bytes,
+                    body_json,
+                    body,
+                    400,
+                    {"content-type": "application/json"},
+                    response_body_bytes=json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                )
+                call["sequence_violation"] = {"stage": "request", "reason": "streaming_unsupported"}
+                store.record_call(call, active_key)
+                return JSONResponse(body, status_code=400)
+            try:
+                request_result = store.sequence_validator.validate_request(body_json)
+            except SequenceLengthError as exc:
+                call = _sequence_violation_call(request, exc, stage="request", request_body=body_bytes, request_json=body_json)
+                store.record_call(call, active_key)
+                return JSONResponse(_sequence_violation_response(exc), status_code=413)
+            request_sequence_length = request_result.to_dict()
         target_url = _target_url(config.model.base_url, str(request.url.path), str(request.url.query))
         headers = _forward_headers(request, config)
         started_at = utc_now()
@@ -360,6 +427,17 @@ def create_app(config: AppConfig, store: RecorderStore, active_key: str | None =
         await forward_response.aclose()
         response_json = _parse_json(response_body)
         response_value: Any = response_json if response_json is not None else {"body_base64": b64(response_body)}
+        sequence_length = request_sequence_length
+        if store.sequence_validator and store.sequence_validator.is_chat_request(body_json):
+            try:
+                response_result = store.sequence_validator.validate_call(body_json, response_value)
+            except SequenceLengthError as exc:
+                call = _sequence_violation_call(request, exc, stage="response", request_body=body_bytes, request_json=body_json)
+                call["started_at"] = started_at
+                call["ended_at"] = utc_now()
+                store.record_call(call, active_key)
+                return JSONResponse(_sequence_violation_response(exc), status_code=502)
+            sequence_length = response_result.to_dict()
         call = _base_call_record(
             request,
             body_bytes,
@@ -371,6 +449,8 @@ def create_app(config: AppConfig, store: RecorderStore, active_key: str | None =
         )
         call["started_at"] = started_at
         call["ended_at"] = utc_now()
+        if sequence_length is not None:
+            call["sequence_length"] = sequence_length
         store.record_call(call, active_key)
         return Response(content=response_body, status_code=forward_response.status_code, headers=response_headers)
 
@@ -424,6 +504,40 @@ def _base_call_record(
             "body": response_body,
         },
     }
+
+
+def _sequence_violation_response(error: SequenceLengthError) -> dict[str, Any]:
+    return {
+        "error": {
+            "message": str(error),
+            "type": "sequence_length_exceeded",
+            "sequence_length": error.result.to_dict(),
+        }
+    }
+
+
+def _sequence_violation_call(
+    request: Request,
+    error: SequenceLengthError,
+    *,
+    stage: str,
+    request_body: bytes = b"",
+    request_json: Any | None = None,
+) -> dict[str, Any]:
+    body = _sequence_violation_response(error)
+    status_code = 413 if stage == "request" else 599
+    call = _base_call_record(
+        request,
+        request_body,
+        request_json,
+        body,
+        status_code,
+        {"content-type": "application/json"},
+        response_body_bytes=json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+    )
+    call["sequence_length"] = error.result.to_dict()
+    call["sequence_violation"] = {"stage": stage, **error.result.to_dict()}
+    return call
 
 
 def _forward_headers(request: Request, config: AppConfig) -> dict[str, str]:

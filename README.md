@@ -54,7 +54,8 @@ Important config sections:
 
 - `dataset`: Hugging Face repo, archive path, category filter, task IDs, limit.
 - `model`: provider, model id, API key env var, thinking enabled/disabled,
-  reasoning effort, pricing metadata.
+  reasoning effort, optional Hugging Face tokenizer/max sequence length, pricing
+  metadata.
 - `agent`: harness kind, agent definition path, optional prompt/tool overrides,
   and rollout timeout.
 - `recorder`: local proxy bind address and output directory.
@@ -74,6 +75,11 @@ Useful CLI overrides:
   probes.
 - `--verify` / `--no-verify`: run or skip the local task verifier after each
   rollout.
+- `--context-window N`: override the model context window used by the local
+  harness for compaction thresholds.
+- `--tokenizer ID --max-sequence-length N`: validate every recorded chat sample
+  with the specified Hugging Face tokenizer, for example `Qwen/Qwen3-8B`;
+  overlength samples are rejected and not written as conversations.
 - `--smoke`: run the debugging profile: 8 shuffled medium tasks, concurrency 8,
   verification enabled.
 - `--timeout-seconds N`: override the per-rollout harness timeout. The default
@@ -174,6 +180,7 @@ editing harness runtime code:
 [agent]
 kind = "local"
 path = "terminal_agent_data_gen/agent/agents/default.py"
+compactor = "terminal_agent_data_gen.agent.compactors.default.compact_conversation"
 system_prompt = "You are a focused terminal agent."
 
 [agent.tool_names]
@@ -218,6 +225,13 @@ want a different prompt/tool surface. Add another runtime implementation under
 At generation time, select any single-file agent with config `agent.path` or
 `--agent-path path/to/agent.py`; the file can expose `default`, `agent`, or
 `AGENT`.
+
+Compaction can be selected independently with config `agent.compactor` or
+`--compactor`. Built-in options are:
+`terminal_agent_data_gen.agent.compactors.default.compact_conversation`,
+`terminal_agent_data_gen.agent.compactors.codex.compact_conversation`,
+`terminal_agent_data_gen.agent.compactors.opencode.compact_conversation`, and
+`terminal_agent_data_gen.agent.compactors.terminus_2.compact_conversation`.
 
 DeepSeek pricing metadata is copied from the official model details page and is
 for analysis only; re-check current pricing before cost-sensitive runs.

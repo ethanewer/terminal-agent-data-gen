@@ -9,8 +9,19 @@ from terminal_agent_data_gen.agent.agents.default import AGENT, SYSTEM_PROMPT, D
 from terminal_agent_data_gen.agent.agents.todo import AGENT as TODO_AGENT
 from terminal_agent_data_gen.agent.agents.todo import SYSTEM_PROMPT as TODO_SYSTEM_PROMPT
 from terminal_agent_data_gen.agent.agent import Agent
-from terminal_agent_data_gen.agent.compactors.default import CompactionContext, compact_conversation, serialize_conversation
-from terminal_agent_data_gen.agent.runtime import Runtime
+from terminal_agent_data_gen.agent.compactors._shared import max_summary_tokens
+from terminal_agent_data_gen.agent.compactors.default import (
+    CompactionContext,
+    build_session_context,
+    compact_conversation,
+    convert_to_llm,
+    estimate_context_tokens,
+    serialize_conversation,
+)
+from terminal_agent_data_gen.agent.compactors.codex import compact_conversation as codex_compact_conversation
+from terminal_agent_data_gen.agent.compactors.opencode import compact_conversation as opencode_compact_conversation
+from terminal_agent_data_gen.agent.compactors.terminus_2 import compact_conversation as terminus_2_compact_conversation
+from terminal_agent_data_gen.agent.runtime import Runtime, convert_messages_for_openai, parse_usage
 from terminal_agent_data_gen.agent.tools import Bash, Read
 from terminal_agent_data_gen.runner import _build_harness
 
@@ -84,6 +95,15 @@ def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) 
     assert "Current date:" not in system_prompt
     assert "Pi documentation" not in system_prompt
     assert "{cwd}" not in system_prompt
+
+
+def test_agent_config_can_override_compactor() -> None:
+    config = AppConfig.defaults()
+    config.agent.compactor = "terminal_agent_data_gen.agent.compactors.codex.compact_conversation"
+
+    configured = AGENT.configured(config.agent)
+
+    assert configured.compactor is codex_compact_conversation
 
 
 def test_bash_only_agent_rollout_metadata_has_only_bash_tool(tmp_path: Path) -> None:
@@ -369,6 +389,125 @@ def test_agent_replays_reasoning_content_for_deepseek_tool_calls(tmp_path: Path)
     assert assistant_message["tool_calls"][0]["id"] == "call_1"
 
 
+def test_agent_omits_reasoning_content_for_non_tool_deepseek_turns(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    task = _task(tmp_path)
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    try:
+        payload = agent._build_chat_payload(
+            [
+                {"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "private no-tool reasoning", "thinkingSignature": "reasoning_content"},
+                        {"type": "text", "text": "answer"},
+                    ],
+                    "stopReason": "stop",
+                    "timestamp": 2,
+                },
+                {"role": "user", "content": [{"type": "text", "text": "next"}], "timestamp": 3},
+            ],
+            agent.system_prompt,
+            agent.tools,
+        )
+    finally:
+        agent.close()
+
+    assistant_message = next(message for message in payload["messages"] if message["role"] == "assistant")
+    assert assistant_message["content"] == "answer"
+    assert "reasoning_content" not in assistant_message
+
+
+def test_agent_replays_reasoning_content_for_entire_deepseek_tool_turn(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    task = _task(tmp_path)
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    try:
+        payload = agent._build_chat_payload(
+            [
+                {"role": "user", "content": [{"type": "text", "text": "inspect"}], "timestamp": 1},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "reason before tool", "thinkingSignature": "reasoning_content"},
+                        {"type": "toolCall", "id": "call_1", "name": "bash", "arguments": {"command": "pwd"}},
+                    ],
+                    "stopReason": "toolUse",
+                    "timestamp": 2,
+                },
+                {
+                    "role": "toolResult",
+                    "toolCallId": "call_1",
+                    "toolName": "bash",
+                    "content": [{"type": "text", "text": "/tmp"}],
+                    "timestamp": 3,
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "reason after tool", "thinkingSignature": "reasoning_content"},
+                        {"type": "text", "text": "done"},
+                    ],
+                    "stopReason": "stop",
+                    "timestamp": 4,
+                },
+                {"role": "user", "content": [{"type": "text", "text": "next"}], "timestamp": 5},
+            ],
+            agent.system_prompt,
+            agent.tools,
+        )
+    finally:
+        agent.close()
+
+    assistant_messages = [message for message in payload["messages"] if message["role"] == "assistant"]
+    assert assistant_messages[0]["reasoning_content"] == "reason before tool"
+    assert assistant_messages[1]["reasoning_content"] == "reason after tool"
+
+
+def test_parse_usage_preserves_deepseek_cache_and_reasoning_counts() -> None:
+    usage = parse_usage(
+        {
+            "prompt_tokens": 17,
+            "prompt_cache_hit_tokens": 5,
+            "prompt_cache_miss_tokens": 12,
+            "completion_tokens": 9,
+            "total_tokens": 26,
+            "completion_tokens_details": {"reasoning_tokens": 4},
+        },
+        AppConfig.defaults(),
+    )
+
+    assert usage["input"] == 12
+    assert usage["cacheRead"] == 5
+    assert usage["promptTokens"] == 17
+    assert usage["output"] == 9
+    assert usage["reasoningOutput"] == 4
+    assert usage["totalTokens"] == 26
+
+
+def test_context_estimate_ignores_api_usage_and_non_replayed_reasoning_content() -> None:
+    history = [
+        {"role": "user", "content": [{"type": "text", "text": "hello"}], "timestamp": 1},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "x" * 400, "thinkingSignature": "reasoning_content"},
+                {"type": "text", "text": "ok"},
+            ],
+            "usage": {"promptTokens": 100, "input": 100, "output": 101, "reasoningOutput": 100, "totalTokens": 201},
+            "stopReason": "stop",
+            "timestamp": 2,
+        },
+    ]
+
+    estimate = estimate_context_tokens(history)
+
+    assert estimate["usageTokens"] == 0
+    assert estimate["trailingTokens"] == 3
+    assert estimate["tokens"] == 3
+
+
 def test_agent_tools_execute_with_default_result_text(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -482,12 +621,228 @@ def test_default_compactor_preserves_non_assistant_tail() -> None:
     assert context.result["firstKeptEntryId"] == "u1"
 
 
+def test_codex_compactor_builds_prefixed_summary_replacement() -> None:
+    history, entries = _compaction_fixture()
+    settings = {**_compaction_settings(), "keepRecentTokens": 1000}
+    context = CompactionContext(entries=entries, settings=settings, chat_assistant=_summary_assistant)
+
+    compacted = codex_compact_conversation(history, context)
+
+    assert compacted is not None
+    assert compacted[-1]["role"] == "compactionSummary"
+    assert compacted[-1]["summaryFormat"] == "raw"
+    assert "Another language model started to solve this problem" in compacted[-1]["summary"]
+    assert context.result is not None
+    assert context.result["details"]["compactor"] == "codex"
+
+
+def test_codex_compactor_places_summary_before_retained_tail() -> None:
+    history, entries = _compaction_fixture()
+    user2 = {"role": "user", "content": [{"type": "text", "text": "continue"}], "timestamp": 4}
+    assistant2 = {
+        "role": "assistant",
+        "content": [{"type": "toolCall", "id": "call_2", "name": "read", "arguments": {"path": "b.txt"}}],
+        "usage": {"totalTokens": 7000},
+        "stopReason": "toolUse",
+        "timestamp": 5,
+    }
+    tool_result2 = {
+        "role": "toolResult",
+        "toolCallId": "call_2",
+        "toolName": "read",
+        "content": [{"type": "text", "text": "more contents"}],
+        "timestamp": 6,
+    }
+    history.extend([user2, assistant2, tool_result2])
+    entries.extend(
+        [
+            {"type": "message", "id": "u2", "message": user2},
+            {"type": "message", "id": "a2", "message": assistant2},
+            {"type": "message", "id": "t2", "message": tool_result2},
+        ]
+    )
+    settings = {**_compaction_settings(), "keepRecentTokens": 1000}
+    context = CompactionContext(entries=entries, settings=settings, chat_assistant=_summary_assistant)
+
+    compacted = codex_compact_conversation(history, context)
+
+    assert compacted is not None
+    assert [message["role"] for message in compacted[-4:]] == ["compactionSummary", "user", "assistant", "toolResult"]
+    assert compacted[-1]["toolCallId"] == "call_2"
+
+
+def test_codex_compactor_persisted_entry_replays_live_context() -> None:
+    history, entries = _compaction_fixture()
+    user2 = {"role": "user", "content": [{"type": "text", "text": "continue"}], "timestamp": 4}
+    assistant2 = {
+        "role": "assistant",
+        "content": [{"type": "toolCall", "id": "call_2", "name": "read", "arguments": {"path": "b.txt"}}],
+        "usage": {"totalTokens": 7000},
+        "stopReason": "toolUse",
+        "timestamp": 5,
+    }
+    tool_result2 = {
+        "role": "toolResult",
+        "toolCallId": "call_2",
+        "toolName": "read",
+        "content": [{"type": "text", "text": "more contents"}],
+        "timestamp": 6,
+    }
+    history.extend([user2, assistant2, tool_result2])
+    entries.extend(
+        [
+            {"type": "message", "id": "u2", "message": user2},
+            {"type": "message", "id": "a2", "message": assistant2},
+            {"type": "message", "id": "t2", "message": tool_result2},
+        ]
+    )
+    context = CompactionContext(
+        entries=entries,
+        settings={**_compaction_settings(), "keepRecentTokens": 1000},
+        chat_assistant=_summary_assistant,
+    )
+
+    compacted = codex_compact_conversation(history, context)
+    assert compacted is not None
+    assert context.result is not None
+    later = {"role": "user", "content": [{"type": "text", "text": "after compaction"}], "timestamp": 7}
+
+    replayed = build_session_context([*entries, _compaction_entry(context.result), {"type": "message", "id": "u3", "message": later}])
+
+    assert replayed == [*compacted, later]
+
+
+def test_opencode_compactor_builds_anchored_summary() -> None:
+    history, entries = _compaction_fixture()
+    context = CompactionContext(entries=entries, settings=_compaction_settings(), chat_assistant=_summary_assistant)
+
+    compacted = opencode_compact_conversation(history, context)
+
+    assert compacted is not None
+    assert compacted[0]["role"] == "compactionSummary"
+    assert compacted[0]["summary"] == "Summary"
+    assert compacted[0]["summaryFormat"] == "raw"
+    assert context.result is not None
+    assert context.result["details"]["compactor"] == "opencode"
+
+
+def test_opencode_compactor_does_not_replay_dropped_history_when_tail_is_empty() -> None:
+    history, entries = _compaction_fixture()
+    context = CompactionContext(entries=entries, settings=_compaction_settings(), chat_assistant=_summary_assistant)
+
+    compacted = opencode_compact_conversation(history, context)
+
+    assert compacted is not None
+    assert context.result is not None
+    assert context.result["firstKeptEntryId"] == ""
+    assert build_session_context([*entries, _compaction_entry(context.result)]) == compacted
+
+
+def test_terminus_2_compactor_builds_question_answer_handoff() -> None:
+    history, entries = _compaction_fixture()
+    context = CompactionContext(entries=entries, settings=_compaction_settings(), chat_assistant=_summary_assistant)
+
+    compacted = terminus_2_compact_conversation(history, context)
+
+    assert compacted is not None
+    assert [message["role"] for message in compacted] == ["user", "user", "assistant", "user"]
+    assert "Summary from Previous Agent" in compacted[1]["content"][0]["text"]
+    assert "Here are the answers the other agent provided." in compacted[-1]["content"][0]["text"]
+    assert context.result is not None
+    assert context.result["details"]["compactor"] == "terminus_2"
+
+
+def test_terminus_2_compactor_persisted_entry_replays_handoff_messages() -> None:
+    history, entries = _compaction_fixture()
+    context = CompactionContext(entries=entries, settings=_compaction_settings(), chat_assistant=_summary_assistant)
+
+    compacted = terminus_2_compact_conversation(history, context)
+
+    assert compacted is not None
+    assert context.result is not None
+    assert build_session_context([*entries, _compaction_entry(context.result)]) == compacted
+
+
+def test_raw_compaction_summary_replays_without_default_wrapper() -> None:
+    config = AppConfig.defaults()
+    messages = [{"role": "compactionSummary", "summary": "raw summary", "summaryFormat": "raw"}]
+
+    converted = convert_messages_for_openai(messages, "", config)
+
+    assert converted == [{"role": "user", "content": [{"type": "text", "text": "raw summary"}]}]
+
+
+def test_build_session_context_preserves_raw_compaction_summary_format() -> None:
+    entries = [
+        {"type": "message", "id": "u1", "message": {"role": "user", "content": [{"type": "text", "text": "kept"}]}},
+        {
+            "type": "compaction",
+            "id": "c1",
+            "summary": "raw summary",
+            "tokensBefore": 10,
+            "firstKeptEntryId": "u1",
+            "details": {"summaryFormat": "raw"},
+        },
+    ]
+
+    context = build_session_context(entries)
+    converted = convert_to_llm(context)
+
+    assert context[0]["summaryFormat"] == "raw"
+    assert converted[0]["content"][0]["text"] == "raw summary"
+
+
+def test_max_summary_tokens_respects_explicit_small_output_cap() -> None:
+    assert max_summary_tokens({"reserveTokens": 1000, "maxOutputTokens": 128}) == 128
+    assert max_summary_tokens({"reserveTokens": 100, "maxOutputTokens": 0}) == 256
+
+
 def _summary_assistant(messages: list[dict], system_prompt: str, max_tokens: int) -> dict:
     return {
         "role": "assistant",
         "content": [{"type": "text", "text": "Summary"}],
         "stopReason": "stop",
         "timestamp": 1,
+    }
+
+
+def _compaction_fixture() -> tuple[list[dict], list[dict]]:
+    user = {"role": "user", "content": [{"type": "text", "text": "inspect"}], "timestamp": 1}
+    assistant = {
+        "role": "assistant",
+        "content": [{"type": "toolCall", "id": "call_1", "name": "read", "arguments": {"path": "a.txt"}}],
+        "usage": {"totalTokens": 1000},
+        "stopReason": "toolUse",
+        "timestamp": 2,
+    }
+    tool_result = {
+        "role": "toolResult",
+        "toolCallId": "call_1",
+        "toolName": "read",
+        "content": [{"type": "text", "text": "contents"}],
+        "timestamp": 3,
+    }
+    history = [user, assistant, tool_result]
+    entries = [
+        {"type": "message", "id": "u1", "message": user},
+        {"type": "message", "id": "a1", "message": assistant},
+        {"type": "message", "id": "t1", "message": tool_result},
+    ]
+    return history, entries
+
+
+def _compaction_settings() -> dict:
+    return {"reserveTokens": 1000, "keepRecentTokens": 0, "contextWindow": 8192, "maxOutputTokens": 2048}
+
+
+def _compaction_entry(result: dict) -> dict:
+    return {
+        "type": "compaction",
+        "id": "c1",
+        "summary": result["summary"],
+        "firstKeptEntryId": result["firstKeptEntryId"],
+        "tokensBefore": result["tokensBefore"],
+        "details": result["details"],
     }
 
 

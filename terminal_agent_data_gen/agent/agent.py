@@ -87,6 +87,8 @@ class Agent:
     def configured(self, config: Any) -> "Agent":
         result = self.clone()
         result.system_prompt = config.system_prompt or self.system_prompt
+        if getattr(config, "compactor", None) is not None:
+            result.compactor = self._compactor_from_path(config.compactor)
         if config.allowed_tools is not None:
             allowed = set(config.allowed_tools)
             result.tools = [tool for tool in result.tools if tool.kind in allowed or tool.name in allowed]

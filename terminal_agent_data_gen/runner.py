@@ -14,6 +14,7 @@ from .dataset import TaskSpec, prepare_tasks
 from .agent.agent import Agent
 from .agent.base import AgentHarness, HarnessResult
 from .recorder import RecorderProxy, RecorderStore
+from .sequence import SequenceLengthValidator
 from .util import monotonic_ms, utc_now, write_json
 
 
@@ -53,6 +54,7 @@ def run_generation(config: AppConfig, dry_run: bool = False) -> Path:
         record_body_base64=config.recorder.record_body_base64,
         record_request_body_json=config.recorder.record_request_body_json,
         record_api_calls_in_rollouts=config.recorder.record_api_calls_in_rollouts,
+        sequence_validator=SequenceLengthValidator.from_config(config),
     )
     successes = 0
     failures = 0

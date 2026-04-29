@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import math
 from collections.abc import Callable
@@ -144,17 +145,14 @@ def compaction_summary_content(summary: str) -> str:
     return COMPACTION_SUMMARY_PREFIX + summary + COMPACTION_SUMMARY_SUFFIX
 
 
-def calculate_context_tokens(usage: dict[str, Any]) -> int:
-    return int(
-        usage.get("totalTokens")
-        or usage.get("input", 0)
-        + usage.get("output", 0)
-        + usage.get("cacheRead", 0)
-        + usage.get("cacheWrite", 0)
-    )
+def compaction_summary_message_content(message: dict[str, Any]) -> str:
+    summary = message.get("summary", "")
+    if message.get("summaryFormat") == "raw":
+        return summary
+    return compaction_summary_content(summary)
 
 
-def estimate_tokens(message: dict[str, Any]) -> int:
+def estimate_tokens(message: dict[str, Any], *, include_thinking: bool = True) -> int:
     chars = 0
     role = message.get("role")
     if role == "user":
@@ -167,7 +165,7 @@ def estimate_tokens(message: dict[str, Any]) -> int:
         for block in message.get("content", []):
             if block.get("type") == "text":
                 chars += len(block.get("text", ""))
-            elif block.get("type") == "thinking":
+            elif include_thinking and block.get("type") == "thinking":
                 chars += len(block.get("thinking", ""))
             elif block.get("type") == "toolCall":
                 chars += len(block.get("name", "")) + len(json.dumps(block.get("arguments", {}), ensure_ascii=False))
@@ -178,20 +176,42 @@ def estimate_tokens(message: dict[str, Any]) -> int:
     return math.ceil(chars / 4)
 
 
+def assistant_has_tool_call(message: dict[str, Any]) -> bool:
+    return any(block.get("type") == "toolCall" for block in message.get("content", []))
+
+
+def is_user_turn_boundary(message: dict[str, Any]) -> bool:
+    return message.get("role") in {"user", "compactionSummary", "bashExecution", "branchSummary", "custom"}
+
+
+def turn_has_tool_call(messages: ConversationHistory, message_index: int) -> bool:
+    start = message_index
+    while start > 0 and not is_user_turn_boundary(messages[start]):
+        start -= 1
+    if not is_user_turn_boundary(messages[start]):
+        start = 0
+
+    end = message_index + 1
+    while end < len(messages) and not is_user_turn_boundary(messages[end]):
+        end += 1
+
+    return any(message.get("role") == "assistant" and assistant_has_tool_call(message) for message in messages[start:end])
+
+
+def should_replay_reasoning_content(messages: ConversationHistory, message_index: int) -> bool:
+    message = messages[message_index]
+    return message.get("role") == "assistant" and turn_has_tool_call(messages, message_index)
+
+
+def estimate_replay_tokens(messages: ConversationHistory, message_index: int) -> int:
+    message = messages[message_index]
+    include_thinking = should_replay_reasoning_content(messages, message_index)
+    return estimate_tokens(message, include_thinking=include_thinking)
+
+
 def estimate_context_tokens(messages: ConversationHistory) -> dict[str, int | None]:
-    last_usage_index = None
-    usage_tokens = 0
-    for index in range(len(messages) - 1, -1, -1):
-        msg = messages[index]
-        if msg.get("role") == "assistant" and msg.get("stopReason") not in {"aborted", "error"} and msg.get("usage"):
-            last_usage_index = index
-            usage_tokens = calculate_context_tokens(msg["usage"])
-            break
-    if last_usage_index is None:
-        estimated = sum(estimate_tokens(message) for message in messages)
-        return {"tokens": estimated, "usageTokens": 0, "trailingTokens": estimated, "lastUsageIndex": None}
-    trailing = sum(estimate_tokens(messages[index]) for index in range(last_usage_index + 1, len(messages)))
-    return {"tokens": usage_tokens + trailing, "usageTokens": usage_tokens, "trailingTokens": trailing, "lastUsageIndex": last_usage_index}
+    estimated = sum(estimate_replay_tokens(messages, index) for index in range(len(messages)))
+    return {"tokens": estimated, "usageTokens": 0, "trailingTokens": estimated, "lastUsageIndex": None}
 
 
 def prepare_compaction(entries: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any] | None:
@@ -292,16 +312,20 @@ def find_turn_start_index(entries: list[dict[str, Any]], entry_index: int, start
 
 
 def build_session_context(entries: list[dict[str, Any]]) -> ConversationHistory:
-    compaction = next((entry for entry in reversed(entries) if entry.get("type") == "compaction"), None)
-    if compaction:
+    compaction_index = next((index for index in range(len(entries) - 1, -1, -1) if entries[index].get("type") == "compaction"), None)
+    if compaction_index is not None:
+        compaction = entries[compaction_index]
+        post_compaction_entries = entries[compaction_index + 1 :]
         return build_compacted_context(
-            entries[: entries.index(compaction)] + entries[entries.index(compaction) + 1 :],
+            entries[:compaction_index] + post_compaction_entries,
             {
                 "summary": compaction.get("summary", ""),
                 "tokensBefore": compaction.get("tokensBefore"),
                 "firstKeptEntryId": compaction.get("firstKeptEntryId"),
                 "timestamp": parse_timestamp_ms(compaction.get("timestamp")),
+                "details": compaction.get("details"),
             },
+            post_compaction_entries=post_compaction_entries,
         )
     messages: ConversationHistory = []
     for entry in entries:
@@ -311,15 +335,32 @@ def build_session_context(entries: list[dict[str, Any]]) -> ConversationHistory:
     return messages
 
 
-def build_compacted_context(entries: list[dict[str, Any]], result: dict[str, Any]) -> ConversationHistory:
-    messages: ConversationHistory = [
-        {
-            "role": "compactionSummary",
-            "summary": result.get("summary", ""),
-            "tokensBefore": result.get("tokensBefore"),
-            "timestamp": result.get("timestamp") or now_ms(),
-        }
-    ]
+def build_compacted_context(
+    entries: list[dict[str, Any]],
+    result: dict[str, Any],
+    *,
+    post_compaction_entries: list[dict[str, Any]] | None = None,
+) -> ConversationHistory:
+    details = result.get("details") if isinstance(result.get("details"), dict) else {}
+    replacement_messages = details.get("replacementMessages")
+    if isinstance(replacement_messages, list):
+        messages = [copy.deepcopy(message) for message in replacement_messages if isinstance(message, dict)]
+        for entry in post_compaction_entries or []:
+            message = get_message_from_entry(entry)
+            if message:
+                messages.append(message)
+        return messages
+
+    summary_message: dict[str, Any] = {
+        "role": "compactionSummary",
+        "summary": result.get("summary", ""),
+        "tokensBefore": result.get("tokensBefore"),
+        "timestamp": result.get("timestamp") or now_ms(),
+    }
+    summary_format = result.get("summaryFormat") or details.get("summaryFormat")
+    if summary_format:
+        summary_message["summaryFormat"] = summary_format
+    messages: ConversationHistory = [summary_message]
     found_first_kept = False
     for entry in entries:
         if entry.get("id") == result.get("firstKeptEntryId"):
@@ -335,12 +376,16 @@ def get_message_from_entry(entry: dict[str, Any]) -> dict[str, Any] | None:
     if entry.get("type") == "message":
         return entry.get("message")
     if entry.get("type") == "compaction":
-        return {
+        message: dict[str, Any] = {
             "role": "compactionSummary",
             "summary": entry.get("summary", ""),
             "tokensBefore": entry.get("tokensBefore"),
             "timestamp": parse_timestamp_ms(entry.get("timestamp")),
         }
+        details = entry.get("details")
+        if isinstance(details, dict) and details.get("summaryFormat"):
+            message["summaryFormat"] = details["summaryFormat"]
+        return message
     return None
 
 
@@ -458,7 +503,7 @@ def convert_to_llm(messages: ConversationHistory) -> ConversationHistory:
             result.append(
                 {
                     "role": "user",
-                    "content": [{"type": "text", "text": compaction_summary_content(message.get("summary", ""))}],
+                    "content": [{"type": "text", "text": compaction_summary_message_content(message)}],
                     "timestamp": message.get("timestamp"),
                 }
             )

@@ -64,6 +64,10 @@ class ModelConfig:
     reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh", "max"] = "high"
     context_window: int = 1_000_000
     max_tokens: int = 384_000
+    tokenizer_id: str | None = None
+    tokenizer_revision: str | None = None
+    tokenizer_trust_remote_code: bool = False
+    max_sequence_length: int | None = None
     pricing_per_million_tokens: dict[str, float] = field(default_factory=dict)
 
 
@@ -71,6 +75,7 @@ class ModelConfig:
 class AgentConfig:
     kind: str = "local"
     path: str = "terminal_agent_data_gen/agent/agents/default.py"
+    compactor: str | None = None
     provider: str = "deepseek"
     package: str | None = None
     command: list[str] = field(default_factory=list)
