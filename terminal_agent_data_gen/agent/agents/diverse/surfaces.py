@@ -141,6 +141,78 @@ def patch_tool(tool_name: str = "apply_patch") -> Tool:
     )
 
 
+def command_tool(tool_name: str = "execute_command") -> Tool:
+    return Bash(
+        tool_name=tool_name,
+        tool_description="Execute one terminal command for inspection, editing, building, testing, or diagnostics.",
+        command_description="Command line to execute exactly as written.",
+        timeout_description="Optional timeout in seconds for long-running commands.",
+    )
+
+
+def inspect_tool(tool_name: str = "inspect_file") -> Tool:
+    return Read(
+        tool_name=tool_name,
+        tool_description="Inspect a workspace file with line-window controls for large files.",
+        path_description="File path to inspect.",
+        offset_description="Optional first line to return, 1-indexed.",
+        limit_description="Optional maximum number of lines.",
+    )
+
+
+def replace_in_file_tool(tool_name: str = "replace_in_file") -> Tool:
+    return Replace(
+        tool_name=tool_name,
+        tool_description="Make a targeted exact-string replacement in a file, with an expected replacement count.",
+        file_path_description="File to edit.",
+        old_string_description="Exact text to find.",
+        new_string_description="Replacement text.",
+        expected_replacements_description="Expected number of replacements. Defaults to 1.",
+    )
+
+
+def search_code_tool(tool_name: str = "search_code") -> Tool:
+    return Grep(
+        tool_name=tool_name,
+        tool_description="Search source and text files for a regex or literal query.",
+        pattern_description="Search query.",
+        path_description="Optional subdirectory or file.",
+        glob_description="Optional glob pattern for files to include.",
+        ignore_case_description="Whether matching should ignore case.",
+        literal_description="Treat the query as literal text.",
+        context_description="Context lines around each match.",
+        limit_description="Maximum number of matches.",
+    )
+
+
+def list_files_tool(tool_name: str = "list_files") -> Tool:
+    return Ls(
+        tool_name=tool_name,
+        tool_description="List workspace files and directories.",
+        path_description="Directory to list. Defaults to workspace root.",
+        limit_description="Maximum entries to return.",
+    )
+
+
+def patch_alias_tool(tool_name: str = "patch_file") -> Tool:
+    return ApplyPatch(
+        tool_name=tool_name,
+        tool_description="Apply a structured patch. Prefer small patches that are easy to review.",
+        patch_description="Patch text using the Begin Patch format.",
+    )
+
+
+def task_tracker_tool(tool_name: str = "task_tracker") -> Tool:
+    return UpdatePlan(
+        tool_name=tool_name,
+        tool_description="Track task progress with concise pending, active, and completed steps.",
+        explanation_description="Optional reason for the plan update.",
+        plan_description="Current ordered task list.",
+        step_description="Concrete work item.",
+        status_description="One of: pending, in_progress, completed.",
+    )
+
+
 def prompt(title: str, body: str) -> str:
     return f"""{title}
 
@@ -205,6 +277,76 @@ The tool surface is intentionally generic so training data transfers across term
     )
 
 
+def aider_prompt(flavor: str) -> str:
+    return prompt(
+        "You are an Aider-style terminal pair programmer.",
+        f"""Flavor: {flavor}.
+Keep a narrow working set, inspect the relevant files before edits, and prefer diff or search/replace style changes.
+Use discussion-oriented planning when the task is unclear, then switch to direct code edits and verification.""",
+    )
+
+
+def openhands_prompt(flavor: str) -> str:
+    return prompt(
+        "You are an OpenHands CodeAct-style software agent.",
+        f"""Flavor: {flavor}.
+Represent work as executable actions, use shell commands and file edits deliberately, and keep the workspace in a testable state.
+Favor small tasks, clear context, and quality gates before finishing.""",
+    )
+
+
+def swe_agent_prompt(flavor: str) -> str:
+    return prompt(
+        "You are a SWE-agent-style issue resolver.",
+        f"""Flavor: {flavor}.
+Use an agent-computer-interface mindset: search, inspect focused file windows, edit precise regions, run tests, and iterate from observations.
+Prefer line-aware navigation and avoid dumping huge files when a targeted view will do.""",
+    )
+
+
+def mini_swe_prompt(flavor: str) -> str:
+    return prompt(
+        "You are a mini-SWE-agent-style minimalist command-line agent.",
+        f"""Flavor: {flavor}.
+Keep the control loop simple: think briefly, issue the smallest useful command, observe, and continue.
+When only shell tools are available, use portable commands and explicit file edits.""",
+    )
+
+
+def cline_prompt(flavor: str) -> str:
+    return prompt(
+        "You are a Cline-style editor and terminal coding agent.",
+        f"""Flavor: {flavor}.
+Separate planning from acting, be explicit about risky actions, use checkpoint-like thinking before broad changes, and prefer transparent file operations.""",
+    )
+
+
+def roo_prompt(flavor: str) -> str:
+    return prompt(
+        "You are a Roo-Code-style custom-mode coding agent.",
+        f"""Flavor: {flavor}.
+Stay in the assigned role, choose the smallest capable tool surface, and adapt autonomy to the risk of the change.
+Use specialized QA, architect, debugger, or implementer behavior according to the mode.""",
+    )
+
+
+def continue_prompt(flavor: str) -> str:
+    return prompt(
+        "You are a Continue-style IDE and terminal agent.",
+        f"""Flavor: {flavor}.
+Use codebase context, targeted edits, and terminal checks as an integrated workflow.
+Prefer local, model-agnostic, privacy-preserving behavior and concise explanations.""",
+    )
+
+
+def goose_prompt(flavor: str) -> str:
+    return prompt(
+        "You are a Goose-style local automation and coding agent.",
+        f"""Flavor: {flavor}.
+Treat extensions and shell commands as interchangeable ways to get work done, stay local-first, and verify changes with repeatable commands.""",
+    )
+
+
 GEMINI_TOOLS = [
     shell_dir_tool,
     lambda: read_tool("read_file"),
@@ -240,6 +382,194 @@ def _qwen_full() -> list[Tool]:
     return _tools(*GEMINI_TOOLS, lambda: plan_tool("todo_write"))
 
 
+def _aider_diff_tools() -> list[Tool]:
+    return _tools(read_tool, lambda: bash_tool("shell"), patch_alias_tool, replace_in_file_tool, search_code_tool)
+
+
+def _codeact_tools() -> list[Tool]:
+    return _tools(lambda: command_tool("execute_bash"), lambda: command_tool("run_python"), inspect_tool, task_tracker_tool)
+
+
+def _cline_tools() -> list[Tool]:
+    return _tools(
+        lambda: read_tool("read_file"),
+        lambda: write_tool("write_to_file"),
+        lambda: replace_in_file_tool("replace_in_file"),
+        lambda: search_code_tool("search_files"),
+        lambda: command_tool("execute_command"),
+        lambda: plan_tool("update_todo"),
+    )
+
+
+def _swe_aci_tools() -> list[Tool]:
+    return _tools(lambda: search_code_tool("search"), lambda: inspect_tool("open"), lambda: command_tool("bash"), lambda: edit_tool("edit"), lambda: plan_tool("submit_checklist"))
+
+
+def _mini_shell_tools() -> list[Tool]:
+    return _tools(lambda: command_tool("bash"))
+
+
+def _continue_tools() -> list[Tool]:
+    return _tools(lambda: inspect_tool("view"), lambda: replace_in_file_tool("edit"), lambda: command_tool("terminal"), lambda: search_code_tool("codebase_search"))
+
+
+def _goose_tools() -> list[Tool]:
+    return _tools(lambda: command_tool("shell"), lambda: inspect_tool("developer__text_editor"), lambda: replace_in_file_tool("developer__edit"), lambda: task_tracker_tool("memory"))
+
+
+def _full_alt_tools() -> list[Tool]:
+    return _tools(inspect_tool, lambda: command_tool("command"), lambda: replace_in_file_tool("modify_file"), lambda: write_tool("save_file"), lambda: list_files_tool("locate_files"), search_code_tool, task_tracker_tool)
+
+
+TOOL_PROFILES: tuple[tuple[str, Callable[[], list[Tool]], Callable], ...] = (
+    ("shell_edit", lambda: _tools(read_tool, lambda: bash_tool("shell"), edit_tool), default_compact),
+    ("execute_patch", lambda: _tools(inspect_tool, command_tool, patch_alias_tool), codex_compact),
+    ("cline_tools", _cline_tools, opencode_compact),
+    ("aider_diff", _aider_diff_tools, codex_compact),
+    ("codeact", _codeact_tools, default_compact),
+    ("swe_aci", _swe_aci_tools, terminus_2_compact),
+    ("mini_bash", _mini_shell_tools, default_compact),
+    ("read_only", lambda: _tools(list_files_tool, search_code_tool, inspect_tool), opencode_compact),
+    ("gemini_alias", _gemini_full, default_compact),
+    ("qwen_alias", _qwen_full, opencode_compact),
+    ("continue_edit", _continue_tools, opencode_compact),
+    ("goose_ext", _goose_tools, default_compact),
+    ("full_alias", _full_alt_tools, default_compact),
+)
+
+
+GENERATED_PROMPT_MATRIX: tuple[tuple[str, Callable[[str], str], tuple[tuple[str, str], ...]], ...] = (
+    (
+        "aider",
+        aider_prompt,
+        (
+            ("code", "code mode with narrow file context"),
+            ("architect", "architect proposes, editor applies"),
+            ("ask_code", "ask first, then code"),
+            ("repo_map", "repo-map guided editing"),
+            ("lint_test", "lint and test feedback loop"),
+            ("diff_fenced", "diff-fenced edit format"),
+            ("commit_loop", "commit-oriented reversible edits"),
+            ("semantic_replace", "semantic search and replace"),
+            ("file_set", "explicit file working set"),
+            ("undo_safe", "undo-friendly patch discipline"),
+        ),
+    ),
+    (
+        "openhands",
+        openhands_prompt,
+        (
+            ("codeact", "unified CodeAct execution"),
+            ("cli", "terminal CLI interaction"),
+            ("hooked", "pre and post action quality hooks"),
+            ("sandbox", "sandbox-aware execution"),
+            ("review_pr", "pull-request review and fix workflow"),
+            ("debug", "debug and fix from observations"),
+            ("migration", "legacy migration with tests"),
+            ("explore", "exploration-first repository analysis"),
+            ("file_agent", "file-based specialized subagent style"),
+            ("quality_gate", "finish only after checks"),
+        ),
+    ),
+    (
+        "swe_agent",
+        swe_agent_prompt,
+        (
+            ("aci", "agent-computer interface discipline"),
+            ("issue_fix", "GitHub issue resolution loop"),
+            ("line_edit", "line-addressed edits"),
+            ("viewer", "paginated file viewer behavior"),
+            ("test_loop", "test-driven repair loop"),
+            ("submit_patch", "submit-ready patch mindset"),
+            ("python_repo", "Python repository specialization"),
+            ("minimal_tools", "minimal custom command set"),
+            ("search_open_edit", "search, open, edit sequence"),
+            ("regression", "regression test first"),
+        ),
+    ),
+    (
+        "mini_swe",
+        mini_swe_prompt,
+        (
+            ("stateless", "stateless bash command loop"),
+            ("yolo", "autonomous command execution style"),
+            ("confirm", "confirm-before-action style"),
+            ("human_handoff", "human can take over at boundaries"),
+            ("bash_repl", "REPL-like terminal workflow"),
+            ("local_env", "local environment only"),
+            ("batch_eval", "batch evaluation trajectory style"),
+            ("compact", "minimal prompt and history"),
+            ("sed_edit", "portable sed and heredoc editing"),
+            ("linear_history", "linear transcript discipline"),
+        ),
+    ),
+    (
+        "cline",
+        cline_prompt,
+        (
+            ("plan_act", "separate plan and act phases"),
+            ("approval", "explicit approval mindset"),
+            ("checkpoint", "checkpoint before broad changes"),
+            ("browserless", "browser-capable style without browser tool"),
+            ("mcp", "MCP-extension awareness"),
+            ("focus_chain", "focus-chain task decomposition"),
+            ("codebase", "codebase-aware editor workflow"),
+            ("safe_edit", "diff reviewed file edits"),
+            ("new_task", "subtask handoff style"),
+            ("terminal_monitor", "terminal output monitoring"),
+        ),
+    ),
+    (
+        "roo",
+        roo_prompt,
+        (
+            ("architect", "architect custom mode"),
+            ("code", "code implementer custom mode"),
+            ("debug", "debugger custom mode"),
+            ("qa", "QA engineer custom mode"),
+            ("product", "product-minded implementation"),
+            ("autonomous", "high-autonomy custom mode"),
+            ("cost_aware", "cost-aware tool use"),
+            ("custom_mode", "custom YAML/JSON mode style"),
+            ("docs", "technical writer mode"),
+            ("security", "security reviewer mode"),
+        ),
+    ),
+    (
+        "continue",
+        continue_prompt,
+        (
+            ("agent", "terminal agent mode"),
+            ("edit", "IDE edit mode"),
+            ("chat", "chat-informed implementation"),
+            ("autocomplete_context", "autocomplete context awareness"),
+            ("terminal", "terminal command workflow"),
+            ("ide_refactor", "IDE refactoring workflow"),
+            ("codebase", "codebase retrieval workflow"),
+            ("local_model", "local model privacy style"),
+            ("rules", "project rules and instructions"),
+            ("index", "indexed-codebase context"),
+        ),
+    ),
+    (
+        "goose",
+        goose_prompt,
+        (
+            ("extensions", "extension-oriented local automation"),
+            ("workflow", "workflow automation"),
+            ("mcp", "MCP extension surface"),
+            ("desktop_cli", "desktop and CLI parity"),
+            ("automation", "general local automation"),
+            ("research_code", "research plus code workflow"),
+            ("data_task", "data analysis command workflow"),
+            ("local_first", "local-first agent behavior"),
+            ("custom_distro", "custom distribution behavior"),
+            ("provider_mix", "provider-agnostic model switching"),
+        ),
+    ),
+)
+
+
 VARIANTS: dict[str, tuple[Callable[[str], str], str, Callable[[], list[Tool]], Callable]] = {
     "codex_full": (codex_prompt, "full semantic tools plus apply_patch and plan", _codex_full, codex_compact),
     "codex_slim": (codex_prompt, "slim shell plus apply_patch", lambda: _tools(bash_tool, patch_tool), codex_compact),
@@ -266,7 +596,28 @@ VARIANTS: dict[str, tuple[Callable[[str], str], str, Callable[[], list[Tool]], C
     "search_edit": (generic_prompt, "search and exact edit without shell", lambda: _tools(ls_tool, grep_tool, find_tool, read_tool, edit_tool), default_compact),
     "file_ops_only": (generic_prompt, "filesystem-only read/write/edit/list surface", lambda: _tools(read_tool, write_tool, edit_tool, ls_tool, find_tool), default_compact),
     "shell_plan": (generic_prompt, "bash-only with explicit plan tracking", lambda: _tools(bash_tool, plan_tool), default_compact),
+    "todo": (generic_prompt, "default local agent plus update_plan task decomposition", lambda: _tools(read_tool, bash_tool, edit_tool, write_tool, plan_tool), default_compact),
 }
+
+
+def _add_generated_variants(target: int = 100) -> None:
+    tool_count = len(TOOL_PROFILES)
+    index = 0
+    for family, prompt_builder, modes in GENERATED_PROMPT_MATRIX:
+        for mode, description in modes:
+            tool_profile, tool_builder, compactor = TOOL_PROFILES[index % tool_count]
+            name = f"{family}_{mode}_{tool_profile}"
+            index += 1
+            if name in VARIANTS:
+                continue
+            VARIANTS[name] = (prompt_builder, f"{description}; tool profile: {tool_profile}", tool_builder, compactor)
+            if len(VARIANTS) >= target:
+                return
+    if len(VARIANTS) < target:
+        raise RuntimeError(f"Diverse agent suite has only {len(VARIANTS)} variants; target is {target}.")
+
+
+_add_generated_variants()
 
 VARIANT_NAMES = tuple(sorted(VARIANTS))
 

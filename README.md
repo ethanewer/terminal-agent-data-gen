@@ -226,10 +226,12 @@ At generation time, select any single-file agent with config `agent.path` or
 `--agent-path path/to/agent.py`; the file can expose `default`, `agent`, or
 `AGENT`.
 
-Additional generic harness variants live under
+100 additional generic harness variants live under
 `terminal_agent_data_gen/agent/agents/diverse/`. They include Codex-style,
 opencode-style, Gemini CLI-style, Qwen Code-style, Claude Code-style, hybrid,
-slim, filesystem/shell-only surfaces, and the existing todo-planning agent. A
+slim, filesystem/shell-only, Aider-style, OpenHands/CodeAct-style,
+SWE-agent-style, mini-SWE-agent-style, Cline-style, Roo-Code-style,
+Continue-style, Goose-style surfaces, and the existing todo-planning agent. A
 local Terminus-2-style tmux mono-tool harness lives under
 `terminal_agent_data_gen/agent/agents/terminus_2/`. See
 `terminal_agent_data_gen/agent/agents/diverse/README.md` for each selectable

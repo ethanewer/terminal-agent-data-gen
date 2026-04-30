@@ -166,6 +166,17 @@ def test_diverse_agent_variants_are_path_loadable(tmp_path: Path) -> None:
     config = AppConfig.defaults()
     task = _task(tmp_path)
 
+    assert len(VARIANT_NAMES) == 100
+    assert "todo" in VARIANT_NAMES
+    assert any(name.startswith("aider_") for name in VARIANT_NAMES)
+    assert any(name.startswith("openhands_") for name in VARIANT_NAMES)
+    assert any(name.startswith("swe_agent_") for name in VARIANT_NAMES)
+    assert any(name.startswith("mini_swe_") for name in VARIANT_NAMES)
+    assert any(name.startswith("cline_") for name in VARIANT_NAMES)
+    assert any(name.startswith("roo_") for name in VARIANT_NAMES)
+    assert any(name.startswith("continue_") for name in VARIANT_NAMES)
+    assert any(name.startswith("goose_") for name in VARIANT_NAMES)
+
     loaded: dict[str, list[str]] = {}
     for variant in VARIANT_NAMES:
         config.agent.path = f"terminal_agent_data_gen/agent/agents/diverse/{variant}.py"
