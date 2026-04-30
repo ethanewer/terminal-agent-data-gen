@@ -226,6 +226,15 @@ At generation time, select any single-file agent with config `agent.path` or
 `--agent-path path/to/agent.py`; the file can expose `default`, `agent`, or
 `AGENT`.
 
+Additional generic harness variants live under
+`terminal_agent_data_gen/agent/agents/diverse/`. They include Codex-style,
+opencode-style, Gemini CLI-style, Qwen Code-style, Claude Code-style, hybrid,
+slim, filesystem/shell-only surfaces, and the existing todo-planning agent. A
+local Terminus-2-style tmux mono-tool harness lives under
+`terminal_agent_data_gen/agent/agents/terminus_2/`. See
+`terminal_agent_data_gen/agent/agents/diverse/README.md` for each selectable
+diverse agent path and tool surface.
+
 Compaction can be selected independently with config `agent.compactor` or
 `--compactor`. Built-in options are:
 `terminal_agent_data_gen.agent.compactors.default.compact_conversation`,
@@ -259,12 +268,12 @@ isolated reruns only.
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: |
 | `default.py` | `read`, `bash`, `edit`, `write` | 255 success, 1 timeout | 82 pass, 99 fail, 75 skipped | 32.0% of all tasks, 45.3% checked | 245.6s | 648.4s | 34.4m |
 | `bash_only.py` | `bash` | 255 success, 1 timeout | 143 pass, 113 fail | 55.9% | 252.6s | 584.0s | 35.4m |
-| `todo.py` | `read`, `bash`, `edit`, `write`, `update_plan` | 254 success, 2 timeout | 129 pass, 127 fail | 50.4% | 224.7s | 526.3s | 36.1m |
+| `diverse/todo.py` | `read`, `bash`, `edit`, `write`, `update_plan` | 254 success, 2 timeout | 129 pass, 127 fail | 50.4% | 224.7s | 526.3s | 36.1m |
 
 Observed tool behavior:
 
 - `bash_only.py` exposed only the bash tool and had the best verifier pass rate.
-- `todo.py` called `update_plan` in 251/256 rollouts, 1050 calls total, with no
+- `diverse/todo.py` called `update_plan` in 251/256 rollouts, 1050 calls total, with no
   detected plan validation errors.
 - The todo tool description includes concrete few-shot examples, and its schema
   uses `plan` description `The list of steps` and status enum
@@ -279,7 +288,7 @@ Observed tool behavior:
 
 Passes by task category:
 
-| Category | Tasks | `default.py` | `bash_only.py` | `todo.py` |
+| Category | Tasks | `default.py` | `bash_only.py` | `diverse/todo.py` |
 | --- | ---: | ---: | ---: | ---: |
 | data_processing | 29 | 14 | 21 | 19 |
 | data_querying | 37 | 13 | 16 | 21 |

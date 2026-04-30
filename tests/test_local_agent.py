@@ -6,8 +6,10 @@ from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
 from terminal_agent_data_gen.agent.agents.bash_only import SYSTEM_PROMPT as BASH_ONLY_SYSTEM_PROMPT
 from terminal_agent_data_gen.agent.agents.default import AGENT, SYSTEM_PROMPT, DefaultAgentHarness
-from terminal_agent_data_gen.agent.agents.todo import AGENT as TODO_AGENT
-from terminal_agent_data_gen.agent.agents.todo import SYSTEM_PROMPT as TODO_SYSTEM_PROMPT
+from terminal_agent_data_gen.agent.agents.diverse import VARIANT_NAMES
+from terminal_agent_data_gen.agent.agents.diverse.todo import AGENT as TODO_AGENT
+from terminal_agent_data_gen.agent.agents.diverse.todo import SYSTEM_PROMPT as TODO_SYSTEM_PROMPT
+from terminal_agent_data_gen.agent.agents.terminus_2.terminus_json_plain_parser import TerminusJSONPlainParser
 from terminal_agent_data_gen.agent.agent import Agent
 from terminal_agent_data_gen.agent.compactors._shared import max_summary_tokens
 from terminal_agent_data_gen.agent.compactors.default import (
@@ -130,14 +132,14 @@ def test_bash_only_agent_rollout_metadata_has_only_bash_tool(tmp_path: Path) -> 
 
 def test_todo_agent_rollout_metadata_has_default_tools_and_update_plan(tmp_path: Path) -> None:
     config = AppConfig.defaults()
-    config.agent.path = "terminal_agent_data_gen/agent/agents/todo.py"
+    config.agent.path = "terminal_agent_data_gen/agent/agents/diverse/todo.py"
     task = _task(tmp_path)
 
     metadata = _build_harness(config).rollout_metadata(task, config, tmp_path / "rollout")
 
     assert metadata["tool_names_resolved"] == ["read", "bash", "edit", "write", "update_plan"]
-    assert metadata["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/todo.py")
-    assert metadata["definition"]["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/todo.py")
+    assert metadata["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/diverse/todo.py")
+    assert metadata["definition"]["source"]["path"].endswith("terminal_agent_data_gen/agent/agents/diverse/todo.py")
     assert [tool["name"] for tool in metadata["definition"]["tools"]] == ["read", "bash", "edit", "write", "update_plan"]
     assert [tool["function"]["name"] for tool in metadata["tools_resolved"]] == ["read", "bash", "edit", "write", "update_plan"]
     update_plan = metadata["tools_resolved"][-1]["function"]
@@ -158,6 +160,119 @@ def test_todo_agent_rollout_metadata_has_default_tools_and_update_plan(tmp_path:
     assert "High-quality plan examples:" in system_prompt
     assert f"Current working directory: {task.workspace_dir}" in system_prompt
     assert "{cwd}" not in system_prompt
+
+
+def test_diverse_agent_variants_are_path_loadable(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    task = _task(tmp_path)
+
+    loaded: dict[str, list[str]] = {}
+    for variant in VARIANT_NAMES:
+        config.agent.path = f"terminal_agent_data_gen/agent/agents/diverse/{variant}.py"
+        metadata = _build_harness(config).rollout_metadata(task, config, tmp_path / f"rollout-{variant}")
+        loaded[variant] = metadata["tool_names_resolved"]
+        assert metadata["source"]["path"].endswith(f"terminal_agent_data_gen/agent/agents/diverse/{variant}.py")
+        assert "{cwd}" not in metadata["system_prompt_resolved"]
+
+    assert loaded["codex_full"] == ["read", "bash", "apply_patch", "edit", "write", "grep", "find", "update_plan"]
+    assert loaded["gemini_full"] == [
+        "run_shell_command",
+        "read_file",
+        "write_file",
+        "replace",
+        "list_directory",
+        "search_file_content",
+        "glob",
+        "update_plan",
+    ]
+    assert loaded["qwen_full"][-1] == "todo_write"
+    assert loaded["openai_shell"] == ["shell"]
+    assert loaded["file_ops_only"] == ["read", "write", "edit", "ls", "find"]
+
+
+def test_diverse_shell_dir_and_replace_tools_execute(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.agent.path = "terminal_agent_data_gen/agent/agents/diverse/gemini_slim.py"
+    task = _task(tmp_path)
+    metadata = _build_harness(config).rollout_metadata(task, config, tmp_path / "rollout")
+    assert metadata["tool_names_resolved"] == ["run_shell_command", "read_file", "replace"]
+    agent = Agent.from_dict(metadata["definition"])
+    tools = {tool.name: tool for tool in agent.build_tool_definitions(task.workspace_dir)}
+    subdir = task.workspace_dir / "subdir"
+    subdir.mkdir()
+
+    shell_result = tools["run_shell_command"].execute({"command": "pwd", "directory": "subdir"})
+    assert shell_result["content"][0]["text"].strip() == str(subdir)
+
+    (task.workspace_dir / "a.txt").write_text("alpha\nbeta\n", encoding="utf-8")
+    replace_result = tools["replace"].execute(
+        {"file_path": "a.txt", "old_string": "beta", "new_string": "gamma", "expected_replacements": 1}
+    )
+    assert replace_result["content"][0]["text"] == "Successfully replaced 1 occurrence(s) in a.txt."
+    assert (task.workspace_dir / "a.txt").read_text(encoding="utf-8") == "alpha\ngamma\n"
+
+
+def test_new_patch_and_replace_tool_implementations(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.agent.path = "terminal_agent_data_gen/agent/agents/diverse/hybrid_codex_gemini.py"
+    task = _task(tmp_path)
+    harness = _build_harness(config)
+    definition = harness.rollout_metadata(task, config, tmp_path / "rollout")["definition"]
+    agent = Agent.from_dict(definition)
+    tools = {tool.name: tool for tool in agent.build_tool_definitions(task.workspace_dir)}
+
+    replace_result = tools["replace"].execute({"file_path": "created.txt", "old_string": "", "new_string": "one\ntwo\n"})
+    assert replace_result["content"][0]["text"] == "Successfully created created.txt"
+
+    patch_result = tools["apply_patch"].execute(
+        {
+            "patch": "\n".join(
+                [
+                    "*** Begin Patch",
+                    "*** Update File: created.txt",
+                    "@@",
+                    " one",
+                    "-two",
+                    "+three",
+                    "*** End Patch",
+                ]
+            )
+        }
+    )
+    assert patch_result["content"][0]["text"] == "Updated created.txt"
+    assert (task.workspace_dir / "created.txt").read_text(encoding="utf-8") == "one\nthree\n"
+
+
+def test_terminus_json_plain_parser_matches_public_shape() -> None:
+    parser = TerminusJSONPlainParser()
+
+    result = parser.parse_response(
+        'preface {"analysis":"state","plan":"run ls","commands":[{"keystrokes":"ls -la\\n","duration":0.1}],"task_complete":"false"} trailing'
+    )
+
+    assert result.error == ""
+    assert "Extra text detected before JSON object" in result.warning
+    assert result.analysis == "state"
+    assert result.plan == "run ls"
+    assert result.commands[0].keystrokes == "ls -la\n"
+    assert result.commands[0].duration == 0.1
+    assert result.is_task_complete is False
+
+
+def test_terminus_2_harness_metadata_is_mono_tool(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.agent.path = "terminal_agent_data_gen/agent/agents/terminus_2/__init__.py"
+    config.agent.extra_args = ["--max-turns", "3"]
+    task = _task(tmp_path)
+
+    harness = _build_harness(config)
+    metadata = harness.rollout_metadata(task, config, tmp_path / "rollout")
+
+    assert metadata["parser"] == "json"
+    assert metadata["tool_names_resolved"] == ["tmux_keystrokes"]
+    assert metadata["tools_resolved"] == []
+    assert metadata["max_turns"] == 3
+    assert "Task Description:" in metadata["prompt_template"]
 
 
 def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> None:

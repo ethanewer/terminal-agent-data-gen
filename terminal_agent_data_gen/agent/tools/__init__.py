@@ -23,6 +23,7 @@ from .edit import create_edit_tool
 from .find import create_find_tool
 from .grep import create_grep_tool
 from .ls import create_ls_tool
+from .patch import create_apply_patch_tool, create_replace_tool, create_shell_dir_tool
 from .read import create_read_tool
 from .todo import create_update_plan_tool
 from .write import create_write_tool
@@ -74,6 +75,33 @@ def Bash(
     )
 
 
+def ShellDir(
+    *,
+    tool_description: str,
+    command_description: str,
+    description_description: str,
+    directory_description: str,
+    timeout_description: str,
+    tool_name: str = "run_shell_command",
+) -> Tool:
+    return Tool(
+        kind="shell_dir",
+        name=tool_name,
+        description=tool_description,
+        parameters={
+            "type": "object",
+            "required": ["command"],
+            "properties": {
+                "command": {"type": "string", "description": command_description},
+                "description": {"type": "string", "description": description_description},
+                "directory": {"type": "string", "description": directory_description},
+                "timeout": {"type": "number", "description": timeout_description},
+            },
+            "additionalProperties": False,
+        },
+    )
+
+
 def Edit(
     *,
     tool_description: str,
@@ -105,6 +133,54 @@ def Edit(
                     },
                     "description": edits_description,
                 },
+            },
+            "additionalProperties": False,
+        },
+    )
+
+
+def Replace(
+    *,
+    tool_description: str,
+    file_path_description: str,
+    old_string_description: str,
+    new_string_description: str,
+    expected_replacements_description: str,
+    tool_name: str = "replace",
+) -> Tool:
+    return Tool(
+        kind="replace",
+        name=tool_name,
+        description=tool_description,
+        parameters={
+            "type": "object",
+            "required": ["file_path", "old_string", "new_string"],
+            "properties": {
+                "file_path": {"type": "string", "description": file_path_description},
+                "old_string": {"type": "string", "description": old_string_description},
+                "new_string": {"type": "string", "description": new_string_description},
+                "expected_replacements": {"type": "number", "description": expected_replacements_description},
+            },
+            "additionalProperties": False,
+        },
+    )
+
+
+def ApplyPatch(
+    *,
+    tool_description: str,
+    patch_description: str,
+    tool_name: str = "apply_patch",
+) -> Tool:
+    return Tool(
+        kind="apply_patch",
+        name=tool_name,
+        description=tool_description,
+        parameters={
+            "type": "object",
+            "required": ["patch"],
+            "properties": {
+                "patch": {"type": "string", "description": patch_description},
             },
             "additionalProperties": False,
         },
@@ -254,7 +330,10 @@ def UpdatePlan(
 TOOL_IMPLEMENTATIONS = {
     "read": create_read_tool,
     "bash": create_bash_tool,
+    "shell_dir": create_shell_dir_tool,
     "edit": create_edit_tool,
+    "replace": create_replace_tool,
+    "apply_patch": create_apply_patch_tool,
     "write": create_write_tool,
     "grep": create_grep_tool,
     "find": create_find_tool,
@@ -273,12 +352,15 @@ def build_tool_definitions(cwd: Path, tools: list[Tool]) -> list[ToolDefinition]
 
 
 __all__ = [
+    "ApplyPatch",
     "Bash",
     "Edit",
     "Find",
     "Grep",
     "Ls",
     "Read",
+    "Replace",
+    "ShellDir",
     "Tool",
     "ToolDefinition",
     "UpdatePlan",

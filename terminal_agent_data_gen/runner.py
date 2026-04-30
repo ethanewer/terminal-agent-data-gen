@@ -153,7 +153,9 @@ def _load_agent_harness(path_value: str) -> AgentHarness:
 def _load_module_from_path(path: Path):
     repo_root = Path(__file__).resolve().parents[1]
     try:
-        module_name = ".".join(path.relative_to(repo_root).with_suffix("").parts)
+        relative = path.relative_to(repo_root).with_suffix("")
+        parts = relative.parts[:-1] if relative.name == "__init__" else relative.parts
+        module_name = ".".join(parts)
     except ValueError:
         module_name = None
     if module_name:
