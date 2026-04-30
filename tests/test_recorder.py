@@ -10,7 +10,7 @@ import httpx
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.recorder import RecorderProxy
 from terminal_agent_data_gen.recorder import RecorderStore
-from terminal_agent_data_gen.sequence import SequenceLengthError, SequenceLengthValidator, encoded_length
+from terminal_agent_data_gen.sequence import SequenceLengthError, SequenceLengthValidator, encoded_length, normalize_messages_for_chat_template
 
 
 def test_recorder_splits_conversations_on_prefix_change(tmp_path: Path) -> None:
@@ -106,6 +106,7 @@ def test_recorder_records_sequence_length_with_custom_tokenizer(tmp_path: Path) 
     assert sequence_length["completionTokens"] == 2
     assert sequence_length["totalTokens"] == 5
     assert sequence_length["compliant"] is True
+    assert sequence_length["method"] == "tokenizer_chat_template"
 
 
 def test_recorder_rejects_overlength_sequence(tmp_path: Path) -> None:
@@ -125,8 +126,33 @@ def test_recorder_rejects_overlength_sequence(tmp_path: Path) -> None:
     assert record["conversations"] == []
 
 
+def test_sequence_length_ignores_provider_usage_counts(tmp_path: Path) -> None:
+    store = RecorderStore(tmp_path, sequence_validator=SequenceLengthValidator("fake-tokenizer", 4, tokenizer=_CharTokenizer()))
+    store.begin_rollout("rollout-1", {"task_id": "t"}, {"id": "m"}, {"kind": "local"})
+    call = _call([{"role": "user", "content": "hi"}])
+    call["response"]["body"] = {
+        "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+    try:
+        store.record_call(call)
+    except SequenceLengthError as exc:
+        assert exc.result.total_tokens == 5
+    else:  # pragma: no cover - assertion clarity
+        raise AssertionError("Expected tokenizer-counted sequence to be rejected")
+
+
 def test_sequence_length_handles_mapping_tokenizer_outputs() -> None:
     assert encoded_length(UserDict({"input_ids": [1, 2, 3]})) == 3
+
+
+def test_sequence_length_normalizes_openai_text_blocks_for_chat_templates() -> None:
+    messages = normalize_messages_for_chat_template(
+        [{"role": "user", "content": [{"type": "text", "text": "one"}, {"type": "text", "text": "two"}]}]
+    )
+
+    assert messages == [{"role": "user", "content": "one\ntwo"}]
 
 
 def test_recorder_proxy_rejects_streaming_when_sequence_validation_enabled(tmp_path: Path, monkeypatch) -> None:

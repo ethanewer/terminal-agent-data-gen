@@ -28,7 +28,7 @@ def compact_conversation(history: ConversationHistory, context: CompactionContex
     if not history:
         return None
 
-    tokens_before = int(estimate_context_tokens(history)["tokens"])
+    tokens_before = int(estimate_context_tokens(history, token_counter=context.token_counter)["tokens"])
     original_instruction = first_user_text(history)
     current_screen = latest_tool_screen(history)
 

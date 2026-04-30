@@ -75,7 +75,7 @@ def compact_conversation(history: ConversationHistory, context: CompactionContex
     if context.entries and context.entries[-1].get("type") == "compaction":
         return None
 
-    tokens_before = int(estimate_context_tokens(history)["tokens"])
+    tokens_before = int(estimate_context_tokens(history, token_counter=context.token_counter)["tokens"])
     previous_summary = last_compaction_summary(history)
     active_messages = [message for message in history if message.get("role") != "compactionSummary"]
     head, tail = split_tail_by_turn_budget(active_messages, DEFAULT_TAIL_TURNS, preserve_recent_budget(context.settings))

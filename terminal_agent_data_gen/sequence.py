@@ -9,6 +9,9 @@ from typing import Any
 from .config import AppConfig
 
 
+TOKEN_COUNT_METHOD = "tokenizer_chat_template"
+
+
 @dataclass
 class SequenceLengthResult:
     tokenizer: str
@@ -28,6 +31,7 @@ class SequenceLengthResult:
             "totalTokens": self.total_tokens,
             "compliant": self.compliant,
             "stage": self.stage,
+            "method": TOKEN_COUNT_METHOD,
         }
 
 
@@ -61,7 +65,7 @@ class SequenceLengthValidator:
 
     @classmethod
     def from_config(cls, config: AppConfig) -> "SequenceLengthValidator | None":
-        max_sequence_length = config.model.max_sequence_length
+        max_sequence_length = effective_max_sequence_length(config)
         if max_sequence_length is None or int(max_sequence_length) <= 0:
             return None
         tokenizer_id = config.model.tokenizer_id
@@ -95,6 +99,25 @@ class SequenceLengthValidator:
 
     def count_prompt_tokens(self, body: dict[str, Any]) -> int:
         return self.count_messages(body.get("messages") or [], tools=body.get("tools"), add_generation_prompt=True)
+
+    def completion_token_budget(self, body: dict[str, Any], requested_max_tokens: int | None = None) -> int:
+        prompt_tokens = self.count_prompt_tokens(body)
+        remaining = self.max_sequence_length - prompt_tokens
+        if remaining <= 0:
+            raise SequenceLengthError(
+                SequenceLengthResult(
+                    tokenizer=self.tokenizer_id,
+                    max_sequence_length=self.max_sequence_length,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=0,
+                    total_tokens=prompt_tokens,
+                    compliant=False,
+                    stage="request",
+                )
+            )
+        if requested_max_tokens is None or requested_max_tokens <= 0:
+            return remaining
+        return min(int(requested_max_tokens), remaining)
 
     def validate_request(self, body: dict[str, Any]) -> SequenceLengthResult:
         prompt_tokens = self.count_prompt_tokens(body)
@@ -190,7 +213,7 @@ class SequenceLengthValidator:
                 if tools:
                     kwargs["tools"] = tools
                 try:
-                    encoded = tokenizer.apply_chat_template(messages, **kwargs)
+                    encoded = tokenizer.apply_chat_template(normalize_messages_for_chat_template(messages), **kwargs)
                     return encoded_length(encoded)
                 except Exception as exc:
                     if tools:
@@ -225,3 +248,41 @@ def encoded_length(encoded: Any) -> int:
     if isinstance(encoded, list) and encoded and isinstance(encoded[0], list):
         return len(encoded[0])
     return len(encoded or [])
+
+
+def normalize_messages_for_chat_template(messages: list[Any]) -> list[Any]:
+    normalized: list[Any] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            normalized.append(message)
+            continue
+        copied = dict(message)
+        if "content" in copied:
+            copied["content"] = normalize_chat_template_content(copied.get("content"))
+        normalized.append(copied)
+    return normalized
+
+
+def normalize_chat_template_content(content: Any) -> Any:
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            elif block.get("type") in {"image", "image_url"}:
+                parts.append("[image]")
+        return "\n".join(part for part in parts if part)
+    if content is None:
+        return ""
+    return content
+
+
+def effective_max_sequence_length(config: AppConfig) -> int | None:
+    explicit = config.model.max_sequence_length
+    if explicit is not None and int(explicit) > 0:
+        return int(explicit)
+    if config.model.tokenizer_id and config.model.context_window > 0:
+        return int(config.model.context_window)
+    return None

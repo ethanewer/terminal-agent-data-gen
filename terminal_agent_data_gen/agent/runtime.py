@@ -13,6 +13,7 @@ import httpx
 
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
+from terminal_agent_data_gen.sequence import SequenceLengthValidator
 
 from .agent import Agent
 from .compactors.default import CompactionContext, compaction_summary_message_content, estimate_context_tokens, should_replay_reasoning_content
@@ -64,6 +65,7 @@ class Runtime:
         self.last_assistant_message: dict[str, Any] | None = None
         self.system_prompt = self._build_system_prompt()
         self.tools = self._build_tools()
+        self.sequence_validator = SequenceLengthValidator.from_config(config)
         self.client = httpx.Client(timeout=httpx.Timeout(config.recorder.forward_timeout_seconds))
         self._emit(self.session.header)
 
@@ -86,6 +88,7 @@ class Runtime:
             if not first_inner:
                 self._emit({"type": "turn_start"})
             first_inner = False
+            self._check_compaction()
             assistant = self._chat_assistant(self.messages, self.system_prompt, self.tools)
             assistant = self._normalize_assistant_tool_calls(assistant)
             self._append_message(assistant, emit=True)
@@ -99,14 +102,14 @@ class Runtime:
             if not tool_calls:
                 self._emit({"type": "turn_end", "message": assistant, "toolResults": []})
                 self._emit({"type": "agent_end", "messages": self.messages[:]})
-                self._check_compaction(assistant)
+                self._check_compaction()
                 return
 
             tool_results = self._execute_tool_batch(assistant, tool_calls)
             for result in tool_results:
                 self._append_message(result, emit=True)
             self._emit({"type": "turn_end", "message": assistant, "toolResults": tool_results})
-            self._check_compaction(assistant)
+            self._check_compaction()
 
     def _build_tools(self) -> list[ToolDefinition]:
         return self.definition.build_tool_definitions(self.task.workspace_dir)
@@ -181,15 +184,25 @@ class Runtime:
         *,
         max_tokens: int | None = None,
     ) -> dict[str, Any]:
+        payload = self._base_chat_payload(messages, system_prompt, tools)
+        token_limit = max_tokens if max_tokens is not None else default_agent_max_tokens(self.config.model.max_tokens)
+        token_limit = self._bounded_completion_tokens(payload, token_limit)
+        if token_limit:
+            payload["max_completion_tokens"] = token_limit
+        return payload
+
+    def _base_chat_payload(
+        self,
+        messages: list[dict[str, Any]],
+        system_prompt: str,
+        tools: list[ToolDefinition],
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.config.model.id,
             "messages": convert_messages_for_openai(messages, system_prompt, self.config),
             "stream": False,
             "store": False,
         }
-        token_limit = max_tokens if max_tokens is not None else default_agent_max_tokens(self.config.model.max_tokens)
-        if token_limit:
-            payload["max_completion_tokens"] = token_limit
         if tools:
             payload["tools"] = [tool.api_definition() for tool in tools]
         if self.config.model.thinking_enabled:
@@ -200,6 +213,22 @@ class Runtime:
         if tools:
             payload["parallel_tool_calls"] = False
         return payload
+
+    def _bounded_completion_tokens(self, payload: dict[str, Any], requested_max_tokens: int | None) -> int | None:
+        if self.sequence_validator is None:
+            return requested_max_tokens
+        return self.sequence_validator.completion_token_budget(payload, requested_max_tokens)
+
+    def _count_prompt_tokens_for_messages(self, messages: list[dict[str, Any]]) -> int:
+        if self.sequence_validator is None:
+            return int(estimate_context_tokens(messages)["tokens"] or 0)
+        payload = self._base_chat_payload(messages, self.system_prompt, self.tools)
+        return self.sequence_validator.count_prompt_tokens(payload)
+
+    def _sequence_context_limit(self) -> int:
+        if self.sequence_validator is not None:
+            return self.sequence_validator.max_sequence_length
+        return int(self.config.model.context_window or 0)
 
     def _normalize_assistant_tool_calls(self, assistant: dict[str, Any]) -> dict[str, Any]:
         if not any(block.get("type") == "toolCall" for block in assistant.get("content", [])):
@@ -300,13 +329,14 @@ class Runtime:
             }
         )
 
-    def _check_compaction(self, assistant: dict[str, Any]) -> None:
-        context_window = self.config.model.context_window
+    def _check_compaction(self) -> None:
+        context_window = self._sequence_context_limit()
+        if context_window <= 0:
+            return
         reserve_tokens = 16384
         keep_recent_tokens = 20000
-        if context_window > 0:
-            reserve_tokens = min(reserve_tokens, max(512, context_window // 4))
-            keep_recent_tokens = min(keep_recent_tokens, max(1024, context_window // 2))
+        reserve_tokens = min(reserve_tokens, max(512, context_window // 4))
+        keep_recent_tokens = min(keep_recent_tokens, max(1024, context_window // 2))
         settings = {
             "enabled": True,
             "reserveTokens": reserve_tokens,
@@ -314,7 +344,7 @@ class Runtime:
             "contextWindow": context_window,
             "maxOutputTokens": self.config.model.max_tokens,
         }
-        context_tokens = int(estimate_context_tokens(self.messages)["tokens"] or 0)
+        context_tokens = self._count_prompt_tokens_for_messages(self.messages)
         if not settings["enabled"] or context_tokens <= context_window - settings["reserveTokens"]:
             return
         try:
@@ -339,7 +369,12 @@ class Runtime:
                 {"type": "compaction_end", "reason": "threshold", "result": None, "aborted": False, "willRetry": False}
             )
             return
-        context = CompactionContext(entries=self.entries, settings=settings, chat_assistant=self._chat_assistant_for_compaction)
+        context = CompactionContext(
+            entries=self.entries,
+            settings=settings,
+            chat_assistant=self._chat_assistant_for_compaction,
+            token_counter=self._count_prompt_tokens_for_messages,
+        )
         compacted_messages = compactor(self.messages, context)
         result = context.result
         if compacted_messages is None or result is None:

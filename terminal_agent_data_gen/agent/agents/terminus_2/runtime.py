@@ -22,6 +22,7 @@ from terminal_agent_data_gen.agent.compactors.default import CompactionContext, 
 from terminal_agent_data_gen.agent.tools import default_agent_max_tokens, map_deepseek_reasoning_effort, now_ms
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
+from terminal_agent_data_gen.sequence import SequenceLengthValidator
 from terminal_agent_data_gen.util import utc_now, write_json
 
 from .prompts import TERMINUS_JSON_TEMPLATE, TIMEOUT_TEMPLATE
@@ -94,6 +95,7 @@ class Terminus2Runtime:
         self.session_dir = Path(payload["session_dir"])
         self.parser = TerminusJSONPlainParser()
         self.client = httpx.Client(timeout=httpx.Timeout(self.config.recorder.forward_timeout_seconds))
+        self.sequence_validator = SequenceLengthValidator.from_config(self.config)
         self.messages: list[dict[str, Any]] = []
         self.entries: list[dict[str, Any]] = []
         self.session = LocalTmuxSession(
@@ -173,12 +175,12 @@ class Terminus2Runtime:
         compactor = Agent._compactor_from_path(self.config.agent.compactor)
         if compactor is None or not self.messages or self.messages[-1].get("role") == "assistant":
             return
-        context_window = self.config.model.context_window
+        context_window = self._sequence_context_limit()
         if context_window <= 0:
             return
         reserve_tokens = min(16384, max(512, context_window // 4))
         keep_recent_tokens = min(20000, max(1024, context_window // 2))
-        if int(estimate_context_tokens(self.messages)["tokens"] or 0) <= context_window - reserve_tokens:
+        if self._count_prompt_tokens_for_messages(self.messages) <= context_window - reserve_tokens:
             return
         settings = {
             "enabled": True,
@@ -187,7 +189,12 @@ class Terminus2Runtime:
             "contextWindow": context_window,
             "maxOutputTokens": self.config.model.max_tokens,
         }
-        context = CompactionContext(entries=self.entries, settings=settings, chat_assistant=self._chat_assistant_for_compaction)
+        context = CompactionContext(
+            entries=self.entries,
+            settings=settings,
+            chat_assistant=self._chat_assistant_for_compaction,
+            token_counter=self._count_prompt_tokens_for_messages,
+        )
         compacted = compactor(self.messages, context)
         if compacted is None or context.result is None:
             return
@@ -216,21 +223,41 @@ class Terminus2Runtime:
         return assistant_from_response(response.json(), self.config)
 
     def _payload(self, messages: list[dict[str, Any]], *, max_tokens: int | None = None) -> dict[str, Any]:
+        payload = self._base_payload(messages)
+        token_limit = max_tokens if max_tokens is not None else default_agent_max_tokens(self.config.model.max_tokens)
+        token_limit = self._bounded_completion_tokens(payload, token_limit)
+        if token_limit:
+            payload["max_completion_tokens"] = token_limit
+        return payload
+
+    def _base_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.config.model.id,
             "messages": messages,
             "stream": False,
             "store": False,
         }
-        token_limit = max_tokens if max_tokens is not None else default_agent_max_tokens(self.config.model.max_tokens)
-        if token_limit:
-            payload["max_completion_tokens"] = token_limit
         if self.config.model.thinking_enabled:
             payload["thinking"] = {"type": "enabled"}
             payload["reasoning_effort"] = map_deepseek_reasoning_effort(self.config.model.reasoning_effort)
         else:
             payload["thinking"] = {"type": "disabled"}
         return payload
+
+    def _bounded_completion_tokens(self, payload: dict[str, Any], requested_max_tokens: int | None) -> int | None:
+        if self.sequence_validator is None:
+            return requested_max_tokens
+        return self.sequence_validator.completion_token_budget(payload, requested_max_tokens)
+
+    def _count_prompt_tokens_for_messages(self, messages: list[dict[str, Any]]) -> int:
+        if self.sequence_validator is None:
+            return int(estimate_context_tokens(messages)["tokens"] or 0)
+        return self.sequence_validator.count_prompt_tokens(self._base_payload(messages))
+
+    def _sequence_context_limit(self) -> int:
+        if self.sequence_validator is not None:
+            return self.sequence_validator.max_sequence_length
+        return int(self.config.model.context_window or 0)
 
     def _emit_parse(self, turn: int, assistant: dict[str, Any], parse_result: ParseResult) -> None:
         self._emit(

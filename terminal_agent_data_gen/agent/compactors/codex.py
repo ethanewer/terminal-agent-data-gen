@@ -50,7 +50,7 @@ def compact_conversation(history: ConversationHistory, context: CompactionContex
     if context.entries and context.entries[-1].get("type") == "compaction":
         return None
 
-    tokens_before = int(estimate_context_tokens(history)["tokens"])
+    tokens_before = int(estimate_context_tokens(history, token_counter=context.token_counter)["tokens"])
     summary_suffix = generate_summary(history, context.chat_assistant, context.settings)
     summary = f"{SUMMARY_PREFIX}\n{summary_suffix or '(no summary available)'}"
     active_messages = [message for message in history if message.get("role") != "compactionSummary"]

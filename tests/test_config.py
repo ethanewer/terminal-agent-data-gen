@@ -98,3 +98,15 @@ max_sequence_length = 16384
         assert "tokenizer_id is required" in str(exc)
     else:  # pragma: no cover - assertion clarity
         raise AssertionError("Expected missing tokenizer_id to be rejected")
+
+
+def test_sequence_validator_uses_context_window_when_tokenizer_is_set() -> None:
+    config = load_config()
+    config.model.tokenizer_id = "fake-tokenizer"
+    config.model.max_sequence_length = None
+    config.model.context_window = 12345
+
+    validator = SequenceLengthValidator.from_config(config)
+
+    assert validator is not None
+    assert validator.max_sequence_length == 12345

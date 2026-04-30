@@ -77,9 +77,13 @@ Useful CLI overrides:
   rollout.
 - `--context-window N`: override the model context window used by the local
   harness for compaction thresholds.
-- `--tokenizer ID --max-sequence-length N`: validate every recorded chat sample
-  with the specified Hugging Face tokenizer, for example `Qwen/Qwen3-8B`;
-  overlength samples are rejected and not written as conversations.
+- `--tokenizer ID --max-sequence-length N`: count each chat sample with the
+  Hugging Face tokenizer's chat template, for example `Qwen/Qwen3-8B`, and
+  reject overlength samples before writing them as conversations. If
+  `--tokenizer` is set without `--max-sequence-length`, the resolved
+  `model.context_window` is used as the strict sequence cap. Local harnesses
+  also cap `max_completion_tokens` to the remaining chat-template budget before
+  every request.
 - `--smoke`: run the debugging profile: 8 shuffled medium tasks, concurrency 8,
   verification enabled.
 - `--timeout-seconds N`: override the per-rollout harness timeout. The default

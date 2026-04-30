@@ -12,6 +12,7 @@ from ..tools import now_ms, parse_timestamp_ms
 
 ConversationHistory = list[dict[str, Any]]
 ChatAssistant = Callable[[ConversationHistory, str, int], dict[str, Any]]
+TokenCounter = Callable[[ConversationHistory], int]
 
 
 COMPACTION_SUMMARY_PREFIX = """The conversation history before this point was compacted into the following summary:
@@ -118,6 +119,7 @@ class CompactionContext:
     entries: list[dict[str, Any]]
     settings: dict[str, int | bool]
     chat_assistant: ChatAssistant
+    token_counter: TokenCounter | None = None
     result: dict[str, Any] | None = None
 
 
@@ -130,7 +132,7 @@ def compact_conversation(history: ConversationHistory, context: CompactionContex
     """
     if history and history[-1].get("role") == "assistant":
         raise ValueError("Compaction input must not end with an assistant message.")
-    preparation = prepare_compaction(context.entries, context.settings)
+    preparation = prepare_compaction(context.entries, context.settings, token_counter=context.token_counter)
     if not preparation:
         return None
     result = compact_prepared(preparation, context.chat_assistant)
@@ -209,12 +211,20 @@ def estimate_replay_tokens(messages: ConversationHistory, message_index: int) ->
     return estimate_tokens(message, include_thinking=include_thinking)
 
 
-def estimate_context_tokens(messages: ConversationHistory) -> dict[str, int | None]:
+def estimate_context_tokens(messages: ConversationHistory, token_counter: TokenCounter | None = None) -> dict[str, int | None]:
+    if token_counter is not None:
+        counted = token_counter(messages)
+        return {"tokens": counted, "usageTokens": 0, "trailingTokens": counted, "lastUsageIndex": None}
     estimated = sum(estimate_replay_tokens(messages, index) for index in range(len(messages)))
     return {"tokens": estimated, "usageTokens": 0, "trailingTokens": estimated, "lastUsageIndex": None}
 
 
-def prepare_compaction(entries: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any] | None:
+def prepare_compaction(
+    entries: list[dict[str, Any]],
+    settings: dict[str, Any],
+    *,
+    token_counter: TokenCounter | None = None,
+) -> dict[str, Any] | None:
     if entries and entries[-1].get("type") == "compaction":
         return None
     prev_compaction_index = -1
@@ -230,7 +240,7 @@ def prepare_compaction(entries: list[dict[str, Any]], settings: dict[str, Any]) 
         first_kept = next((i for i, entry in enumerate(entries) if entry.get("id") == previous.get("firstKeptEntryId")), -1)
         boundary_start = first_kept if first_kept >= 0 else prev_compaction_index + 1
     boundary_end = len(entries)
-    tokens_before = estimate_context_tokens(build_session_context(entries))["tokens"]
+    tokens_before = estimate_context_tokens(build_session_context(entries), token_counter=token_counter)["tokens"]
     cut_point = find_cut_point(entries, boundary_start, boundary_end, int(settings["keepRecentTokens"]))
     first_kept_entry = entries[cut_point["firstKeptEntryIndex"]] if entries else None
     if not first_kept_entry or not first_kept_entry.get("id"):

@@ -157,10 +157,15 @@ class AppConfig:
         return asdict(self)
 
     def model_metadata(self) -> dict[str, Any]:
+        effective_max_sequence_length = self.model.max_sequence_length
+        if effective_max_sequence_length is None and self.model.tokenizer_id and self.model.context_window > 0:
+            effective_max_sequence_length = self.model.context_window
         return {
             **asdict(self.model),
             "api_key_env": self.model.api_key_env,
             "api_key_present": bool(self.api_key()),
+            "effective_max_sequence_length": effective_max_sequence_length,
+            "token_count_method": "tokenizer_chat_template" if self.model.tokenizer_id and effective_max_sequence_length else None,
         }
 
     def agent_metadata(self) -> dict[str, Any]:

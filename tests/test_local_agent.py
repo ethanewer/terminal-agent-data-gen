@@ -27,6 +27,7 @@ from terminal_agent_data_gen.agent.compactors.terminus_2 import compact_conversa
 from terminal_agent_data_gen.agent.runtime import Runtime, convert_messages_for_openai, parse_usage
 from terminal_agent_data_gen.agent.tools import Bash, Read
 from terminal_agent_data_gen.runner import _build_harness
+from terminal_agent_data_gen.sequence import SequenceLengthError, SequenceLengthValidator
 
 
 def test_agent_command_uses_local_python_child(tmp_path: Path) -> None:
@@ -436,6 +437,45 @@ def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> Non
     assert [tool["function"]["name"] for tool in payload["tools"]] == ["read", "bash", "edit", "write"]
     assert payload["tools"][0]["function"]["description"].startswith("Read the contents of a file.")
     assert payload["parallel_tool_calls"] is False
+
+
+def test_agent_chat_payload_caps_completion_to_sequence_budget(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.model.max_tokens = 100
+    config.model.tokenizer_id = "fake-tokenizer"
+    config.model.max_sequence_length = 10
+    task = _task(tmp_path)
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    agent.sequence_validator = SequenceLengthValidator("fake-tokenizer", 10, tokenizer=_CharTokenizer())
+    try:
+        payload = agent._build_chat_payload(
+            [{"role": "user", "content": [{"type": "text", "text": "abcd"}], "timestamp": 1}],
+            "",
+            [],
+        )
+    finally:
+        agent.close()
+
+    assert payload["max_completion_tokens"] == 5
+
+
+def test_agent_chat_payload_rejects_prompt_over_sequence_budget(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    config.model.max_tokens = 100
+    config.model.tokenizer_id = "fake-tokenizer"
+    config.model.max_sequence_length = 10
+    task = _task(tmp_path)
+    agent = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    agent.sequence_validator = SequenceLengthValidator("fake-tokenizer", 10, tokenizer=_CharTokenizer())
+    try:
+        with pytest.raises(SequenceLengthError):
+            agent._build_chat_payload(
+                [{"role": "user", "content": [{"type": "text", "text": "abcdefghij"}], "timestamp": 1}],
+                "",
+                [],
+            )
+    finally:
+        agent.close()
 
 
 def test_config_allowed_tools_filters_default_tool_list(tmp_path: Path) -> None:
@@ -865,6 +905,22 @@ def test_default_compactor_preserves_non_assistant_tail() -> None:
     assert context.result["firstKeptEntryId"] == "u1"
 
 
+def test_compactor_records_tokenizer_context_count_when_available() -> None:
+    history, entries = _compaction_fixture()
+    context = CompactionContext(
+        entries=entries,
+        settings={"reserveTokens": 100, "keepRecentTokens": 0},
+        chat_assistant=_summary_assistant,
+        token_counter=lambda messages: 4321,
+    )
+
+    compacted = compact_conversation(history, context)
+
+    assert compacted is not None
+    assert context.result is not None
+    assert context.result["tokensBefore"] == 4321
+
+
 def test_codex_compactor_builds_prefixed_summary_replacement() -> None:
     history, entries = _compaction_fixture()
     settings = {**_compaction_settings(), "keepRecentTokens": 1000}
@@ -1077,6 +1133,21 @@ def _compaction_fixture() -> tuple[list[dict], list[dict]]:
 
 def _compaction_settings() -> dict:
     return {"reserveTokens": 1000, "keepRecentTokens": 0, "contextWindow": 8192, "maxOutputTokens": 2048}
+
+
+class _CharTokenizer:
+    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, tools=None):
+        count = 1 if add_generation_prompt else 0
+        for message in messages:
+            content = message.get("content", "")
+            if isinstance(content, str):
+                count += len(content)
+            elif isinstance(content, list):
+                count += sum(len(block.get("text", "")) for block in content if isinstance(block, dict))
+        return [0] * count
+
+    def encode(self, text: str, add_special_tokens: bool = False):
+        return [0] * len(text)
 
 
 def _compaction_entry(result: dict) -> dict:
