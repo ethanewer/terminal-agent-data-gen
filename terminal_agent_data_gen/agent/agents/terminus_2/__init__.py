@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
 from terminal_agent_data_gen.util import monotonic_ms, utc_now, write_json
 
-from .runtime import TERMINUS_JSON_TEMPLATE
+from .prompts import TERMINUS_JSON_TEMPLATE
 
 
 class Terminus2AgentHarness(AgentHarness):
@@ -60,6 +61,7 @@ class Terminus2AgentHarness(AgentHarness):
         session_dir = rollout_dir / "sessions"
         agent_config_dir.mkdir(parents=True, exist_ok=True)
         session_dir.mkdir(parents=True, exist_ok=True)
+        session_name = f"terminus-2-{uuid.uuid4().hex[:12]}"
         input_path = rollout_dir / "terminus-2-input.json"
         write_json(
             input_path,
@@ -69,6 +71,7 @@ class Terminus2AgentHarness(AgentHarness):
                 "recorder_base_url": recorder_base_url,
                 "rollout_dir": str(rollout_dir),
                 "session_dir": str(session_dir),
+                "session_name": session_name,
             },
         )
 
@@ -78,6 +81,8 @@ class Terminus2AgentHarness(AgentHarness):
         env = os.environ.copy()
         repo_root = str(Path(__file__).resolve().parents[4])
         env["PYTHONPATH"] = repo_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env["TERMINAL_AGENT_OUTPUT_DIR"] = str(rollout_dir / "artifacts")
+        env["TERMINAL_AGENT_RECORDER_API_KEY"] = "record-only"
         Agent._isolate_agent_user_environment(env, task.workspace_dir)
         started_at = utc_now()
         start_ms = monotonic_ms()
@@ -116,6 +121,8 @@ class Terminus2AgentHarness(AgentHarness):
                 except subprocess.TimeoutExpired:
                     terminate_process_group(process, signal.SIGKILL)
                     exit_code = process.wait(timeout=30)
+                finally:
+                    self._kill_tmux_session(session_name)
                 status = "timeout"
                 error = f"Terminus-2 harness timed out after {config.agent.timeout_seconds} seconds"
             finally:
@@ -147,6 +154,7 @@ class Terminus2AgentHarness(AgentHarness):
                 "stdout_capture": stdout_stats,
                 "stderr_capture": stderr_stats,
                 "tmux_pane_log": str(rollout_dir / "terminus_2.pane"),
+                "tmux_session_name": session_name,
             },
         )
 
@@ -166,13 +174,38 @@ class Terminus2AgentHarness(AgentHarness):
 
     @staticmethod
     def _source_metadata() -> dict[str, Any]:
-        path = Path(__file__).resolve()
+        paths = [
+            Path(__file__).resolve(),
+            Path(__file__).with_name("runtime.py").resolve(),
+            Path(__file__).with_name("prompts.py").resolve(),
+            Path(__file__).with_name("terminus_json_plain_parser.py").resolve(),
+        ]
+        digest = hashlib.sha256()
+        files = []
+        for path in paths:
+            data = path.read_bytes()
+            digest.update(path.name.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(data)
+            files.append(
+                {
+                    "path": str(path),
+                    "git_dirty": Agent._git_dirty(path),
+                    "content_sha256": hashlib.sha256(data).hexdigest(),
+                }
+            )
+        primary = paths[0]
         return {
-            "path": str(path),
-            "git_commit": Agent._git_commit(path),
-            "git_dirty": Agent._git_dirty(path),
-            "content_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "path": str(primary),
+            "git_commit": Agent._git_commit(primary),
+            "git_dirty": any(file["git_dirty"] for file in files),
+            "content_sha256": digest.hexdigest(),
+            "files": files,
         }
+
+    @staticmethod
+    def _kill_tmux_session(session_name: str) -> None:
+        subprocess.run(["tmux", "kill-session", "-t", session_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 default: AgentHarness = Terminus2AgentHarness()

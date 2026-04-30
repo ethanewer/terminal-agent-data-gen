@@ -12,6 +12,7 @@ def test_default_config_is_medium_benchmark() -> None:
     assert config.dataset.shuffle is True
     assert config.run.concurrency == 128
     assert config.run.verify is True
+    assert config.run.agent_preflight is True
 
 
 def test_smoke_config_is_verified_medium_debug_profile() -> None:

@@ -32,7 +32,7 @@ def read_tool(tool_name: str = "read") -> Tool:
     return Read(
         tool_name=tool_name,
         tool_description="Read a text or image file from the workspace with truncation for large text files.",
-        path_description="Workspace-relative or absolute path to read.",
+        path_description="Path to read. Relative paths are resolved inside the workspace; absolute paths must also stay inside the workspace.",
         offset_description="Optional 1-indexed starting line for large files.",
         limit_description="Optional maximum number of lines to return.",
     )
@@ -62,7 +62,7 @@ def edit_tool(tool_name: str = "edit") -> Tool:
     return Edit(
         tool_name=tool_name,
         tool_description="Perform exact text replacements in one file. Each oldText must match a unique region.",
-        path_description="Workspace-relative or absolute file path to edit.",
+        path_description="File path to edit. Relative paths are resolved inside the workspace; absolute paths must also stay inside the workspace.",
         edits_description="One or more exact replacements against the original file content.",
         old_text_description="Exact existing text to replace.",
         new_text_description="Replacement text.",
@@ -73,7 +73,7 @@ def replace_tool(tool_name: str = "replace") -> Tool:
     return Replace(
         tool_name=tool_name,
         tool_description="Replace an exact literal string in a file, or create a file when old_string is empty.",
-        file_path_description="Workspace-relative or absolute file path.",
+        file_path_description="File path. Relative paths are resolved inside the workspace; absolute paths must also stay inside the workspace.",
         old_string_description="Exact literal text to replace. Use an empty string only to create a new file.",
         new_string_description="Replacement or new file content.",
         expected_replacements_description="Number of occurrences expected. Defaults to 1.",
@@ -84,7 +84,7 @@ def write_tool(tool_name: str = "write") -> Tool:
     return Write(
         tool_name=tool_name,
         tool_description="Create or overwrite a file, creating parent directories as needed.",
-        path_description="Workspace-relative or absolute file path to write.",
+        path_description="File path to write. Relative paths are resolved inside the workspace; absolute paths must also stay inside the workspace.",
         content_description="Complete file content.",
     )
 
@@ -136,8 +136,13 @@ def plan_tool(tool_name: str = "update_plan") -> Tool:
 def patch_tool(tool_name: str = "apply_patch") -> Tool:
     return ApplyPatch(
         tool_name=tool_name,
-        tool_description="Apply a file patch using Begin Patch / Add File / Update File / Delete File sections.",
-        patch_description="Complete patch text beginning with *** Begin Patch and ending with *** End Patch.",
+        tool_description=(
+            "Apply a custom patch, not a unified diff. Use lines exactly like: *** Begin Patch; "
+            "*** Add File: path with added content lines prefixed by +; *** Update File: path with "
+            "hunk lines prefixed by space, -, or + and optional @@ separators; *** Delete File: path; "
+            "*** End Patch."
+        ),
+        patch_description="Complete custom patch text beginning with *** Begin Patch and ending with *** End Patch.",
     )
 
 
@@ -197,8 +202,11 @@ def list_files_tool(tool_name: str = "list_files") -> Tool:
 def patch_alias_tool(tool_name: str = "patch_file") -> Tool:
     return ApplyPatch(
         tool_name=tool_name,
-        tool_description="Apply a structured patch. Prefer small patches that are easy to review.",
-        patch_description="Patch text using the Begin Patch format.",
+        tool_description=(
+            "Apply a custom Begin Patch patch, not a unified diff. Prefer small patches that use "
+            "*** Add File: path, *** Update File: path, or *** Delete File: path sections."
+        ),
+        patch_description="Patch text using the custom Begin Patch format.",
     )
 
 
@@ -213,10 +221,23 @@ def task_tracker_tool(tool_name: str = "task_tracker") -> Tool:
     )
 
 
+def is_read_only_flavor(flavor: str) -> bool:
+    return "tool profile: read_only" in flavor.lower() or flavor.lower().endswith("read-only discovery")
+
+
 def prompt(title: str, body: str) -> str:
+    capability_boundary = ""
+    if "tool profile: read_only" in body.lower():
+        capability_boundary = """
+
+Capability boundary:
+- This variant has only read/search/list tools.
+- Do not edit files, run commands, execute tests, or claim changes were applied.
+- Provide findings, exact recommendations, or patch suggestions in the final answer instead."""
     return f"""{title}
 
 {body}
+{capability_boundary}
 
 General operating rules:
 - Work inside the current workspace unless the task explicitly says otherwise.
@@ -232,7 +253,7 @@ def codex_prompt(flavor: str) -> str:
     return prompt(
         "You are a Codex-style terminal coding agent.",
         f"""Flavor: {flavor}.
-Use repository instructions when present, keep a visible plan for non-trivial work, and prefer patch-style edits for code changes.
+Use repository instructions if you discover them, keep a visible plan for non-trivial work, and prefer patch-style edits for code changes.
 Use shell commands for inspection and verification. Avoid destructive commands unless the user asks for them.""",
     )
 
@@ -278,11 +299,17 @@ The tool surface is intentionally generic so training data transfers across term
 
 
 def aider_prompt(flavor: str) -> str:
+    if is_read_only_flavor(flavor):
+        body = f"""Flavor: {flavor}.
+Keep a narrow working set, inspect the relevant files, and produce actionable findings or suggested diffs.
+Use discussion-oriented planning when the task is unclear, then provide recommendations without claiming local edits."""
+    else:
+        body = f"""Flavor: {flavor}.
+Keep a narrow working set, inspect the relevant files before edits, and prefer diff or search/replace style changes.
+Use discussion-oriented planning when the task is unclear, then switch to direct code edits and verification."""
     return prompt(
         "You are an Aider-style terminal pair programmer.",
-        f"""Flavor: {flavor}.
-Keep a narrow working set, inspect the relevant files before edits, and prefer diff or search/replace style changes.
-Use discussion-oriented planning when the task is unclear, then switch to direct code edits and verification.""",
+        body,
     )
 
 
@@ -296,20 +323,32 @@ Favor small tasks, clear context, and quality gates before finishing.""",
 
 
 def swe_agent_prompt(flavor: str) -> str:
+    if is_read_only_flavor(flavor):
+        body = f"""Flavor: {flavor}.
+Use an agent-computer-interface mindset: search, inspect focused file windows, reason from observations, and propose precise changes.
+Prefer line-aware navigation and avoid dumping huge files when a targeted view will do."""
+    else:
+        body = f"""Flavor: {flavor}.
+Use an agent-computer-interface mindset: search, inspect focused file windows, edit precise regions, run tests, and iterate from observations.
+Prefer line-aware navigation and avoid dumping huge files when a targeted view will do."""
     return prompt(
         "You are a SWE-agent-style issue resolver.",
-        f"""Flavor: {flavor}.
-Use an agent-computer-interface mindset: search, inspect focused file windows, edit precise regions, run tests, and iterate from observations.
-Prefer line-aware navigation and avoid dumping huge files when a targeted view will do.""",
+        body,
     )
 
 
 def mini_swe_prompt(flavor: str) -> str:
+    if is_read_only_flavor(flavor):
+        body = f"""Flavor: {flavor}.
+Keep the control loop simple: think briefly, inspect the smallest useful context, observe, and continue.
+Use only the listed read/search tools and provide conclusions or suggested edits without claiming execution."""
+    else:
+        body = f"""Flavor: {flavor}.
+Keep the control loop simple: think briefly, issue the smallest useful command, observe, and continue.
+When only shell tools are available, use portable commands and explicit file edits."""
     return prompt(
         "You are a mini-SWE-agent-style minimalist command-line agent.",
-        f"""Flavor: {flavor}.
-Keep the control loop simple: think briefly, issue the smallest useful command, observe, and continue.
-When only shell tools are available, use portable commands and explicit file edits.""",
+        body,
     )
 
 
@@ -340,10 +379,15 @@ Prefer local, model-agnostic, privacy-preserving behavior and concise explanatio
 
 
 def goose_prompt(flavor: str) -> str:
+    if is_read_only_flavor(flavor):
+        body = f"""Flavor: {flavor}.
+Use the extension-like local tool names exactly as documented by their schemas, stay local-first, and verify by inspection with the listed read/search tools."""
+    else:
+        body = f"""Flavor: {flavor}.
+Use the extension-like local tool names exactly as documented by their schemas, stay local-first, and verify changes with repeatable commands."""
     return prompt(
         "You are a Goose-style local automation and coding agent.",
-        f"""Flavor: {flavor}.
-Treat extensions and shell commands as interchangeable ways to get work done, stay local-first, and verify changes with repeatable commands.""",
+        body,
     )
 
 
@@ -387,7 +431,7 @@ def _aider_diff_tools() -> list[Tool]:
 
 
 def _codeact_tools() -> list[Tool]:
-    return _tools(lambda: command_tool("execute_bash"), lambda: command_tool("run_python"), inspect_tool, task_tracker_tool)
+    return _tools(lambda: command_tool("execute_bash"), inspect_tool, task_tracker_tool)
 
 
 def _cline_tools() -> list[Tool]:
@@ -414,7 +458,7 @@ def _continue_tools() -> list[Tool]:
 
 
 def _goose_tools() -> list[Tool]:
-    return _tools(lambda: command_tool("shell"), lambda: inspect_tool("developer__text_editor"), lambda: replace_in_file_tool("developer__edit"), lambda: task_tracker_tool("memory"))
+    return _tools(lambda: command_tool("shell"), lambda: inspect_tool("developer__read_file"), lambda: replace_in_file_tool("developer__edit_file"), lambda: task_tracker_tool("task_tracker"))
 
 
 def _full_alt_tools() -> list[Tool]:
@@ -444,13 +488,13 @@ GENERATED_PROMPT_MATRIX: tuple[tuple[str, Callable[[str], str], tuple[tuple[str,
         aider_prompt,
         (
             ("code", "code mode with narrow file context"),
-            ("architect", "architect proposes, editor applies"),
-            ("ask_code", "ask first, then code"),
-            ("repo_map", "repo-map guided editing"),
+            ("architect", "architect-style planning before local edits"),
+            ("ask_code", "clarify only if blocked, then code"),
+            ("repo_map", "repo-map-inspired local search workflow"),
             ("lint_test", "lint and test feedback loop"),
             ("diff_fenced", "diff-fenced edit format"),
             ("commit_loop", "commit-oriented reversible edits"),
-            ("semantic_replace", "semantic search and replace"),
+            ("semantic_replace", "semantic search with replacement recommendations"),
             ("file_set", "explicit file working set"),
             ("undo_safe", "undo-friendly patch discipline"),
         ),
@@ -477,7 +521,7 @@ GENERATED_PROMPT_MATRIX: tuple[tuple[str, Callable[[str], str], tuple[tuple[str,
         (
             ("aci", "agent-computer interface discipline"),
             ("issue_fix", "GitHub issue resolution loop"),
-            ("line_edit", "line-addressed edits"),
+            ("line_edit", "line-aware navigation with available exact-edit tools"),
             ("viewer", "paginated file viewer behavior"),
             ("test_loop", "test-driven repair loop"),
             ("submit_patch", "submit-ready patch mindset"),
@@ -493,8 +537,8 @@ GENERATED_PROMPT_MATRIX: tuple[tuple[str, Callable[[str], str], tuple[tuple[str,
         (
             ("stateless", "stateless bash command loop"),
             ("yolo", "autonomous command execution style"),
-            ("confirm", "confirm-before-action style"),
-            ("human_handoff", "human can take over at boundaries"),
+            ("confirm", "risk-check-before-action style without user confirmation unless blocked"),
+            ("human_handoff", "handoff-aware summaries without external human takeover tooling"),
             ("bash_repl", "REPL-like terminal workflow"),
             ("local_env", "local environment only"),
             ("batch_eval", "batch evaluation trajectory style"),
@@ -508,14 +552,14 @@ GENERATED_PROMPT_MATRIX: tuple[tuple[str, Callable[[str], str], tuple[tuple[str,
         cline_prompt,
         (
             ("plan_act", "separate plan and act phases"),
-            ("approval", "explicit approval mindset"),
+            ("approval", "approval-inspired risk checks without an external approval workflow"),
             ("checkpoint", "checkpoint before broad changes"),
-            ("browserless", "browser-capable style without browser tool"),
-            ("mcp", "MCP-extension awareness"),
+            ("browserless", "browserless workflow with no browser tool"),
+            ("mcp", "MCP-inspired local tool awareness without external MCP servers"),
             ("focus_chain", "focus-chain task decomposition"),
             ("codebase", "codebase-aware editor workflow"),
             ("safe_edit", "diff reviewed file edits"),
-            ("new_task", "subtask handoff style"),
+            ("new_task", "subtask-style decomposition within the same conversation"),
             ("terminal_monitor", "terminal output monitoring"),
         ),
     ),
@@ -542,23 +586,23 @@ GENERATED_PROMPT_MATRIX: tuple[tuple[str, Callable[[str], str], tuple[tuple[str,
             ("agent", "terminal agent mode"),
             ("edit", "IDE edit mode"),
             ("chat", "chat-informed implementation"),
-            ("autocomplete_context", "autocomplete context awareness"),
+            ("autocomplete_context", "autocomplete-inspired context narrowing"),
             ("terminal", "terminal command workflow"),
             ("ide_refactor", "IDE refactoring workflow"),
             ("codebase", "codebase retrieval workflow"),
             ("local_model", "local model privacy style"),
             ("rules", "project rules and instructions"),
-            ("index", "indexed-codebase context"),
+            ("index", "index-inspired codebase context using local search tools"),
         ),
     ),
     (
         "goose",
         goose_prompt,
         (
-            ("extensions", "extension-oriented local automation"),
+            ("extensions", "extension-inspired local automation using only listed tools"),
             ("workflow", "workflow automation"),
-            ("mcp", "MCP extension surface"),
-            ("desktop_cli", "desktop and CLI parity"),
+            ("mcp", "MCP-inspired local tool surface without external MCP servers"),
+            ("desktop_cli", "desktop/CLI-inspired local workflow, CLI-only in this harness"),
             ("automation", "general local automation"),
             ("research_code", "research plus code workflow"),
             ("data_task", "data analysis command workflow"),
@@ -590,7 +634,7 @@ VARIANTS: dict[str, tuple[Callable[[str], str], str, Callable[[], list[Tool]], C
     "claude_code_slim": (claude_prompt, "read, bash, edit only", lambda: _tools(read_tool, bash_tool, edit_tool), opencode_compact),
     "hybrid_codex_gemini": (generic_prompt, "Codex apply_patch with Gemini directory shell", lambda: _tools(shell_dir_tool, patch_tool, replace_tool, grep_tool, plan_tool), codex_compact),
     "hybrid_qwen_opencode": (generic_prompt, "Qwen/Gemini tools with opencode-style anchored memory", lambda: _tools(shell_dir_tool, lambda: read_tool("read_file"), replace_tool, lambda: grep_tool("search_file_content"), lambda: plan_tool("todo_write")), opencode_compact),
-    "hybrid_claude_codex": (generic_prompt, "conservative planning with patch edits", lambda: _tools(read_tool, bash_tool, patch_tool, edit_tool, plan_tool), terminus_2_compact),
+    "hybrid_claude_codex": (generic_prompt, "conservative planning with patch edits", lambda: _tools(read_tool, bash_tool, patch_tool, edit_tool, plan_tool), codex_compact),
     "generic_full": (generic_prompt, "maximal generic semantic surface", _semantic_full, default_compact),
     "generic_slim": (generic_prompt, "portable read and bash baseline", lambda: _tools(read_tool, bash_tool), default_compact),
     "search_edit": (generic_prompt, "search and exact edit without shell", lambda: _tools(ls_tool, grep_tool, find_tool, read_tool, edit_tool), default_compact),

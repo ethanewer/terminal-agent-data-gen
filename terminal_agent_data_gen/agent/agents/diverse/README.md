@@ -1,6 +1,6 @@
 # Diverse Local Agents
 
-This directory contains 100 local function-calling harness variants for generating generic terminal-agent data. Each Python file is selectable with `agent.path` and exports an `AGENT` definition.
+This directory contains 100 local function-calling harness variants for generating generic terminal-agent data. Each variant file listed below is selectable with `agent.path` and exports an `AGENT` definition. Support files such as `surfaces.py` and `__init__.py` are not standalone agents.
 
 The suite mixes tool names, argument schemas, compaction styles, and prompting conventions inspired by public OpenAI Codex, opencode, Gemini CLI, Qwen Code, Claude Code, Aider, OpenHands/CodeAct, SWE-agent, mini-SWE-agent, Cline, Roo Code, Continue, and Goose behavior. These are local recorder-compatible harness definitions, not wrappers around those external CLIs.
 
@@ -23,14 +23,14 @@ The Terminus-2 tmux mono-tool harness lives separately in `terminal_agent_data_g
 | `aider_commit_loop_mini_bash.py` | `bash` | `default` |
 | `aider_diff_fenced_swe_aci.py` | `search, open, bash, edit, submit_checklist` | `terminus_2` |
 | `aider_file_set_gemini_alias.py` | `run_shell_command, read_file, write_file, replace, list_directory, search_file_content, glob, update_plan` | `default` |
-| `aider_lint_test_codeact.py` | `execute_bash, run_python, inspect_file, task_tracker` | `default` |
+| `aider_lint_test_codeact.py` | `execute_bash, inspect_file, task_tracker` | `default` |
 | `aider_repo_map_aider_diff.py` | `read, shell, patch_file, replace_in_file, search_code` | `codex` |
 | `aider_semantic_replace_read_only.py` | `list_files, search_code, inspect_file` | `opencode` |
 | `aider_undo_safe_qwen_alias.py` | `run_shell_command, read_file, write_file, replace, list_directory, search_file_content, glob, todo_write` | `opencode` |
 | `claude_code_full.py` | `read, bash, edit, write, ls, grep, find, update_plan` | `opencode` |
 | `claude_code_slim.py` | `read, bash, edit` | `opencode` |
 | `cline_approval_cline_tools.py` | `read_file, write_to_file, replace_in_file, search_files, execute_command, update_todo` | `opencode` |
-| `cline_browserless_codeact.py` | `execute_bash, run_python, inspect_file, task_tracker` | `default` |
+| `cline_browserless_codeact.py` | `execute_bash, inspect_file, task_tracker` | `default` |
 | `cline_checkpoint_aider_diff.py` | `read, shell, patch_file, replace_in_file, search_code` | `codex` |
 | `cline_codebase_read_only.py` | `list_files, search_code, inspect_file` | `opencode` |
 | `cline_focus_chain_mini_bash.py` | `bash` | `default` |
@@ -44,12 +44,12 @@ The Terminus-2 tmux mono-tool harness lives separately in `terminal_agent_data_g
 | `codex_search_patch.py` | `read, grep, find, apply_patch` | `codex` |
 | `codex_slim.py` | `bash, apply_patch` | `codex` |
 | `continue_agent_gemini_alias.py` | `run_shell_command, read_file, write_file, replace, list_directory, search_file_content, glob, update_plan` | `default` |
-| `continue_autocomplete_context_goose_ext.py` | `shell, developer__text_editor, developer__edit, memory` | `default` |
+| `continue_autocomplete_context_goose_ext.py` | `shell, developer__read_file, developer__edit_file, task_tracker` | `default` |
 | `continue_chat_continue_edit.py` | `view, edit, terminal, codebase_search` | `opencode` |
 | `continue_codebase_execute_patch.py` | `inspect_file, execute_command, patch_file` | `codex` |
 | `continue_edit_qwen_alias.py` | `run_shell_command, read_file, write_file, replace, list_directory, search_file_content, glob, todo_write` | `opencode` |
 | `continue_ide_refactor_shell_edit.py` | `read, shell, edit` | `default` |
-| `continue_index_codeact.py` | `execute_bash, run_python, inspect_file, task_tracker` | `default` |
+| `continue_index_codeact.py` | `execute_bash, inspect_file, task_tracker` | `default` |
 | `continue_local_model_cline_tools.py` | `read_file, write_to_file, replace_in_file, search_files, execute_command, update_todo` | `opencode` |
 | `continue_rules_aider_diff.py` | `read, shell, patch_file, replace_in_file, search_code` | `codex` |
 | `continue_terminal_full_alias.py` | `inspect_file, command, modify_file, save_file, locate_files, search_code, task_tracker` | `default` |
@@ -64,27 +64,27 @@ The Terminus-2 tmux mono-tool harness lives separately in `terminal_agent_data_g
 | `goose_extensions_swe_aci.py` | `search, open, bash, edit, submit_checklist` | `terminus_2` |
 | `goose_mcp_read_only.py` | `list_files, search_code, inspect_file` | `opencode` |
 | `goose_workflow_mini_bash.py` | `bash` | `default` |
-| `hybrid_claude_codex.py` | `read, bash, apply_patch, edit, update_plan` | `terminus_2` |
+| `hybrid_claude_codex.py` | `read, bash, apply_patch, edit, update_plan` | `codex` |
 | `hybrid_codex_gemini.py` | `run_shell_command, apply_patch, replace, grep, update_plan` | `codex` |
 | `hybrid_qwen_opencode.py` | `run_shell_command, read_file, replace, search_file_content, todo_write` | `opencode` |
 | `mini_swe_bash_repl_gemini_alias.py` | `run_shell_command, read_file, write_file, replace, list_directory, search_file_content, glob, update_plan` | `default` |
 | `mini_swe_batch_eval_continue_edit.py` | `view, edit, terminal, codebase_search` | `opencode` |
-| `mini_swe_compact_goose_ext.py` | `shell, developer__text_editor, developer__edit, memory` | `default` |
+| `mini_swe_compact_goose_ext.py` | `shell, developer__read_file, developer__edit_file, task_tracker` | `default` |
 | `mini_swe_confirm_mini_bash.py` | `bash` | `default` |
 | `mini_swe_human_handoff_read_only.py` | `list_files, search_code, inspect_file` | `opencode` |
 | `mini_swe_linear_history_shell_edit.py` | `read, shell, edit` | `default` |
 | `mini_swe_local_env_qwen_alias.py` | `run_shell_command, read_file, write_file, replace, list_directory, search_file_content, glob, todo_write` | `opencode` |
 | `mini_swe_sed_edit_full_alias.py` | `inspect_file, command, modify_file, save_file, locate_files, search_code, task_tracker` | `default` |
-| `mini_swe_stateless_codeact.py` | `execute_bash, run_python, inspect_file, task_tracker` | `default` |
+| `mini_swe_stateless_codeact.py` | `execute_bash, inspect_file, task_tracker` | `default` |
 | `mini_swe_yolo_swe_aci.py` | `search, open, bash, edit, submit_checklist` | `terminus_2` |
 | `openai_shell.py` | `shell` | `codex` |
 | `opencode_full.py` | `run_shell_command, read, replace, write, ls, grep, find, update_plan` | `opencode` |
 | `opencode_permissions.py` | `run_shell_command, read, replace, update_plan` | `opencode` |
 | `opencode_slim.py` | `run_shell_command, grep, replace` | `opencode` |
-| `openhands_cli_goose_ext.py` | `shell, developer__text_editor, developer__edit, memory` | `default` |
+| `openhands_cli_goose_ext.py` | `shell, developer__read_file, developer__edit_file, task_tracker` | `default` |
 | `openhands_codeact_continue_edit.py` | `view, edit, terminal, codebase_search` | `opencode` |
 | `openhands_debug_cline_tools.py` | `read_file, write_to_file, replace_in_file, search_files, execute_command, update_todo` | `opencode` |
-| `openhands_explore_codeact.py` | `execute_bash, run_python, inspect_file, task_tracker` | `default` |
+| `openhands_explore_codeact.py` | `execute_bash, inspect_file, task_tracker` | `default` |
 | `openhands_file_agent_swe_aci.py` | `search, open, bash, edit, submit_checklist` | `terminus_2` |
 | `openhands_hooked_full_alias.py` | `inspect_file, command, modify_file, save_file, locate_files, search_code, task_tracker` | `default` |
 | `openhands_migration_aider_diff.py` | `read, shell, patch_file, replace_in_file, search_code` | `codex` |
@@ -94,10 +94,10 @@ The Terminus-2 tmux mono-tool harness lives separately in `terminal_agent_data_g
 | `qwen_full.py` | `run_shell_command, read_file, write_file, replace, list_directory, search_file_content, glob, todo_write` | `opencode` |
 | `qwen_skills.py` | `run_shell_command, read_file, search_file_content, todo_write` | `opencode` |
 | `qwen_slim.py` | `run_shell_command, replace, write_file` | `opencode` |
-| `roo_architect_goose_ext.py` | `shell, developer__text_editor, developer__edit, memory` | `default` |
+| `roo_architect_goose_ext.py` | `shell, developer__read_file, developer__edit_file, task_tracker` | `default` |
 | `roo_autonomous_aider_diff.py` | `read, shell, patch_file, replace_in_file, search_code` | `codex` |
 | `roo_code_full_alias.py` | `inspect_file, command, modify_file, save_file, locate_files, search_code, task_tracker` | `default` |
-| `roo_cost_aware_codeact.py` | `execute_bash, run_python, inspect_file, task_tracker` | `default` |
+| `roo_cost_aware_codeact.py` | `execute_bash, inspect_file, task_tracker` | `default` |
 | `roo_custom_mode_swe_aci.py` | `search, open, bash, edit, submit_checklist` | `terminus_2` |
 | `roo_debug_shell_edit.py` | `read, shell, edit` | `default` |
 | `roo_docs_mini_bash.py` | `bash` | `default` |
@@ -114,6 +114,6 @@ The Terminus-2 tmux mono-tool harness lives separately in `terminal_agent_data_g
 | `swe_agent_regression_aider_diff.py` | `read, shell, patch_file, replace_in_file, search_code` | `codex` |
 | `swe_agent_search_open_edit_cline_tools.py` | `read_file, write_to_file, replace_in_file, search_files, execute_command, update_todo` | `opencode` |
 | `swe_agent_submit_patch_full_alias.py` | `inspect_file, command, modify_file, save_file, locate_files, search_code, task_tracker` | `default` |
-| `swe_agent_test_loop_goose_ext.py` | `shell, developer__text_editor, developer__edit, memory` | `default` |
+| `swe_agent_test_loop_goose_ext.py` | `shell, developer__read_file, developer__edit_file, task_tracker` | `default` |
 | `swe_agent_viewer_continue_edit.py` | `view, edit, terminal, codebase_search` | `opencode` |
 | `todo.py` | `read, bash, edit, write, update_plan` | `default` |

@@ -72,9 +72,6 @@ class TerminusJSONPlainParser:
         plan = parsed_data.get("plan", "")
         commands, parse_error = self._parse_commands(parsed_data.get("commands", []), warnings)
         if parse_error:
-            if is_complete:
-                warnings.append(parse_error)
-                return ParseResult([], True, "", self._format_warnings(warnings), analysis, plan)
             return ParseResult([], False, parse_error, self._format_warnings(warnings), analysis, plan)
         return ParseResult(commands, bool(is_complete), "", self._format_warnings(warnings), analysis, plan)
 

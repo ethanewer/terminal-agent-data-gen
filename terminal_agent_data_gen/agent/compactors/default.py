@@ -415,15 +415,41 @@ def extract_file_ops_from_message(message: dict[str, Any], file_ops: dict[str, s
         if block.get("type") != "toolCall":
             continue
         args = block.get("arguments") or {}
-        path = args.get("path") if isinstance(args, dict) else None
-        if not isinstance(path, str):
+        if not isinstance(args, dict):
             continue
-        if block.get("name") == "read":
-            file_ops["read"].add(path)
-        elif block.get("name") == "write":
-            file_ops["written"].add(path)
-        elif block.get("name") == "edit":
-            file_ops["edited"].add(path)
+        kind = block.get("toolKind") or block.get("name")
+        if kind == "read":
+            add_path(file_ops["read"], args.get("path"))
+        elif kind == "write":
+            add_path(file_ops["written"], args.get("path"))
+        elif kind == "edit":
+            add_path(file_ops["edited"], args.get("path"))
+        elif kind == "replace":
+            target = file_ops["written"] if args.get("old_string") == "" else file_ops["edited"]
+            add_path(target, args.get("file_path"))
+        elif kind == "apply_patch":
+            for action, path in extract_patch_paths(args.get("patch")):
+                target = file_ops["written"] if action == "add" else file_ops["edited"]
+                add_path(target, path)
+
+
+def add_path(paths: set[str], path: Any) -> None:
+    if isinstance(path, str) and path:
+        paths.add(path)
+
+
+def extract_patch_paths(patch: Any) -> list[tuple[str, str]]:
+    if not isinstance(patch, str):
+        return []
+    paths: list[tuple[str, str]] = []
+    for line in patch.splitlines():
+        if line.startswith("*** Add File: "):
+            paths.append(("add", line.removeprefix("*** Add File: ")))
+        elif line.startswith("*** Update File: "):
+            paths.append(("update", line.removeprefix("*** Update File: ")))
+        elif line.startswith("*** Delete File: "):
+            paths.append(("delete", line.removeprefix("*** Delete File: ")))
+    return paths
 
 
 def compute_file_lists(file_ops: dict[str, set[str]]) -> tuple[list[str], list[str]]:

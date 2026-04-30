@@ -3,78 +3,29 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from terminal_agent_data_gen.agent.runtime import assistant_from_response
+from terminal_agent_data_gen.agent.agent import Agent
+from terminal_agent_data_gen.agent.compactors.default import CompactionContext, estimate_context_tokens
 from terminal_agent_data_gen.agent.tools import default_agent_max_tokens, map_deepseek_reasoning_effort, now_ms
 from terminal_agent_data_gen.config import AppConfig
 from terminal_agent_data_gen.dataset import TaskSpec
 from terminal_agent_data_gen.util import utc_now, write_json
 
+from .prompts import TERMINUS_JSON_TEMPLATE, TIMEOUT_TEMPLATE
 from .terminus_json_plain_parser import ParseResult, TerminusJSONPlainParser
-
-
-TERMINUS_JSON_TEMPLATE = """You are an AI assistant tasked with solving command-line tasks in a Linux environment. You will be given a task description and the output from previously executed commands. Your goal is to solve the task by providing batches of shell commands.
-
-Format your response as JSON with the following structure:
-
-{{
-  "analysis": "Analyze the current state based on the terminal output provided. What do you see? What has been accomplished? What still needs to be done?",
-  "plan": "Describe your plan for the next steps. What commands will you run and why? Be specific about what you expect each command to accomplish.",
-  "commands": [
-    {{
-      "keystrokes": "ls -la\\n",
-      "duration": 0.1
-    }}
-  ],
-  "task_complete": true
-}}
-
-Required fields:
-- "analysis": Your analysis of the current situation
-- "plan": Your plan for the next steps
-- "commands": Array of command objects to execute
-
-Optional fields:
-- "task_complete": Boolean indicating if the task is complete. It defaults to false when absent.
-
-Command object structure:
-- "keystrokes": String containing the exact keystrokes to send to the terminal.
-- "duration": Number of seconds to wait before the next command. Defaults to 1.0.
-
-IMPORTANT:
-- The text inside "keystrokes" is used verbatim.
-- End commands with a newline (\\n) or they will not execute.
-- Use tmux-style special keys by themselves, such as C-c for Ctrl+C and C-d for Ctrl+D.
-- Never wait longer than 60 seconds; prefer polling with empty keystrokes and a duration.
-- Extra text before or after JSON is tolerated but will generate warnings.
-
-Task Description:
-{instruction}
-
-Current terminal state:
-{terminal_state}"""
-
-
-TIMEOUT_TEMPLATE = """Previous command:
-{command}
-
-The previous command timed out after {timeout_sec} seconds
-
-It is possible that the command is not yet finished executing. If that is the case, then do nothing. It is also possible that you have entered an interactive shell and should continue sending keystrokes as normal.
-
-Here is the current state of the terminal:
-
-{terminal_state}"""
 
 
 @dataclass
@@ -105,9 +56,10 @@ class LocalTmuxSession:
         subprocess.run(["tmux", "set-option", "-t", self.session_name, "history-limit", "10000000"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            ["tmux", "pipe-pane", "-t", self.session_name, f"cat > {self.log_path}"],
+            ["tmux", "pipe-pane", "-t", self.session_name, f"cat > {shlex.quote(str(self.log_path))}"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            check=True,
         )
 
     def stop(self) -> None:
@@ -143,8 +95,9 @@ class Terminus2Runtime:
         self.parser = TerminusJSONPlainParser()
         self.client = httpx.Client(timeout=httpx.Timeout(self.config.recorder.forward_timeout_seconds))
         self.messages: list[dict[str, Any]] = []
+        self.entries: list[dict[str, Any]] = []
         self.session = LocalTmuxSession(
-            session_name=f"terminus-2-{uuid.uuid4().hex[:12]}",
+            session_name=payload.get("session_name") or f"terminus-2-{uuid.uuid4().hex[:12]}",
             cwd=self.task.workspace_dir,
             log_path=self.rollout_dir / "terminus_2.pane",
         )
@@ -194,7 +147,8 @@ class Terminus2Runtime:
 
     def _chat(self, prompt: str) -> dict[str, Any]:
         message = {"role": "user", "content": prompt}
-        self.messages.append(message)
+        self._append_message(message)
+        self._check_compaction()
         response = self.client.post(
             f"{self.recorder_base_url}/chat/completions",
             headers={"authorization": "Bearer record-only", "content-type": "application/json"},
@@ -202,17 +156,73 @@ class Terminus2Runtime:
         )
         response.raise_for_status()
         assistant = assistant_from_response(response.json(), self.config)
-        self.messages.append(_assistant_to_openai_message(assistant))
+        self._append_message(_assistant_to_openai_message(assistant))
         return assistant
 
-    def _payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    def _append_message(self, message: dict[str, Any]) -> None:
+        self.messages.append(message)
+        entry = {
+            "type": "message",
+            "id": str(uuid.uuid4()),
+            "timestamp": datetime.now().isoformat(),
+            "message": message,
+        }
+        self.entries.append(entry)
+
+    def _check_compaction(self) -> None:
+        compactor = Agent._compactor_from_path(self.config.agent.compactor)
+        if compactor is None or not self.messages or self.messages[-1].get("role") == "assistant":
+            return
+        context_window = self.config.model.context_window
+        if context_window <= 0:
+            return
+        reserve_tokens = min(16384, max(512, context_window // 4))
+        keep_recent_tokens = min(20000, max(1024, context_window // 2))
+        if int(estimate_context_tokens(self.messages)["tokens"] or 0) <= context_window - reserve_tokens:
+            return
+        settings = {
+            "enabled": True,
+            "reserveTokens": reserve_tokens,
+            "keepRecentTokens": keep_recent_tokens,
+            "contextWindow": context_window,
+            "maxOutputTokens": self.config.model.max_tokens,
+        }
+        context = CompactionContext(entries=self.entries, settings=settings, chat_assistant=self._chat_assistant_for_compaction)
+        compacted = compactor(self.messages, context)
+        if compacted is None or context.result is None:
+            return
+        self.messages = compacted
+        self.entries.append(
+            {
+                "type": "compaction",
+                "id": str(uuid.uuid4()),
+                "timestamp": datetime.now().isoformat(),
+                "summary": context.result["summary"],
+                "firstKeptEntryId": context.result["firstKeptEntryId"],
+                "tokensBefore": context.result["tokensBefore"],
+                "details": context.result["details"],
+                "fromHook": False,
+            }
+        )
+        self._emit({"type": "compaction", "result": context.result})
+
+    def _chat_assistant_for_compaction(self, messages: list[dict[str, Any]], system_prompt: str, max_tokens: int) -> dict[str, Any]:
+        response = self.client.post(
+            f"{self.recorder_base_url}/chat/completions",
+            headers={"authorization": "Bearer record-only", "content-type": "application/json"},
+            json=self._payload(messages, max_tokens=max_tokens),
+        )
+        response.raise_for_status()
+        return assistant_from_response(response.json(), self.config)
+
+    def _payload(self, messages: list[dict[str, Any]], *, max_tokens: int | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.config.model.id,
             "messages": messages,
             "stream": False,
             "store": False,
         }
-        token_limit = default_agent_max_tokens(self.config.model.max_tokens)
+        token_limit = max_tokens if max_tokens is not None else default_agent_max_tokens(self.config.model.max_tokens)
         if token_limit:
             payload["max_completion_tokens"] = token_limit
         if self.config.model.thinking_enabled:

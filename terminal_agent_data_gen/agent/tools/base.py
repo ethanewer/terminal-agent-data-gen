@@ -488,7 +488,9 @@ def byte_len(value: str) -> int:
 
 
 def temp_agent_output_path() -> str:
-    return str(Path(tempfile.gettempdir()) / f"agent-bash-{os.urandom(8).hex()}.log")
+    output_dir = Path(os.environ.get("TERMINAL_AGENT_OUTPUT_DIR") or tempfile.gettempdir())
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return str(output_dir / f"agent-bash-{os.urandom(8).hex()}.log")
 
 
 UNICODE_SPACES = re.compile(r"[\u00A0\u2000-\u200A\u202F\u205F\u3000]")
@@ -506,7 +508,15 @@ def expand_path(file_path: str) -> str:
 def resolve_to_cwd(file_path: str, cwd: Path) -> Path:
     expanded = expand_path(file_path)
     path = Path(expanded)
-    return path if path.is_absolute() else (cwd / path).resolve()
+    resolved = path.resolve() if path.is_absolute() else (cwd / path).resolve()
+    return ensure_within_cwd(resolved, cwd)
+
+
+def ensure_within_cwd(path: Path, cwd: Path) -> Path:
+    root = cwd.resolve()
+    if path == root or root in path.parents:
+        return path
+    raise ValueError(f"Path escapes workspace: {path}")
 
 
 def resolve_read_path(file_path: str, cwd: Path) -> Path:

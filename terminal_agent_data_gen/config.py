@@ -124,6 +124,7 @@ class RunConfig:
     )
     verify: bool = True
     stop_on_error: bool = False
+    agent_preflight: bool = True
 
 
 @dataclass

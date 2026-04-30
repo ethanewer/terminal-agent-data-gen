@@ -39,6 +39,9 @@ def run_generation(config: AppConfig, dry_run: bool = False) -> Path:
     manifest["task_count"] = len(tasks)
     manifest["tasks"] = [task.metadata() for task in tasks]
     write_json(run_dir / "manifest.json", manifest)
+    if config.run.agent_preflight:
+        manifest["agent_preflight"] = _run_agent_preflight(config, run_dir)
+        write_json(run_dir / "manifest.json", manifest)
     if dry_run:
         manifest["status"] = "dry-run"
         manifest["ended_at"] = utc_now()
@@ -81,6 +84,10 @@ def run_generation(config: AppConfig, dry_run: bool = False) -> Path:
                     successes += 1
                 else:
                     failures += 1
+                    if config.run.stop_on_error:
+                        for pending in futures:
+                            pending.cancel()
+                        break
 
     manifest["status"] = "success" if failures == 0 else "completed_with_errors"
     manifest["ended_at"] = utc_now()
@@ -88,6 +95,48 @@ def run_generation(config: AppConfig, dry_run: bool = False) -> Path:
     manifest["failures"] = failures
     write_json(run_dir / "manifest.json", manifest)
     return run_dir
+
+
+def _run_agent_preflight(config: AppConfig, run_dir: Path) -> dict[str, Any]:
+    from .agent.audit import AgentPath, inspect_agent_metadata
+
+    harness = _build_harness(config)
+    workspace = run_dir / "_agent_preflight_workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    task = TaskSpec(
+        task_id="agent-preflight",
+        instance_id="agent-preflight",
+        rollout_index=0,
+        category="agent_preflight",
+        archive_path="agent-preflight",
+        archive_member_dir="agent-preflight",
+        source_dir=workspace,
+        workspace_dir=workspace,
+        instruction="Inspect agent metadata only.",
+        task_toml={},
+        source_files=[],
+        workspace_files=[],
+        skipped_source_dirs=[],
+        prompt="Inspect agent metadata only.",
+    )
+    rollout_dir = run_dir / "_agent_preflight"
+    metadata = {
+        **config.agent_metadata(),
+        **harness.metadata(),
+        **harness.rollout_metadata(task, config, rollout_dir),
+    }
+    agent_path = AgentPath(Path(config.agent.path).stem, config.agent.path, "function")
+    issues = inspect_agent_metadata(agent_path, metadata)
+    report = {
+        "agent_path": config.agent.path,
+        "issue_count": len(issues),
+        "issues": issues,
+    }
+    write_json(run_dir / "agent_preflight.json", report)
+    errors = [issue for issue in issues if issue.get("severity") == "error"]
+    if errors:
+        raise RuntimeError(f"Agent preflight failed with {len(errors)} error(s); see {run_dir / 'agent_preflight.json'}")
+    return report
 
 
 def _run_one_task(run_id: str, run_dir: Path, config: AppConfig, store: RecorderStore, task: TaskSpec) -> dict[str, Any]:

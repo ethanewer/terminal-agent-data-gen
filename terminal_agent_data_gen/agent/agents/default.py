@@ -45,7 +45,7 @@ AGENT = Agent(
                 "50KB (whichever is hit first). Use offset/limit for large files. When you need the "
                 "full file, continue with offset until complete."
             ),
-            path_description="Path to the file to read (relative or absolute)",
+            path_description="Path to the file to read. Relative paths are resolved inside the workspace; absolute paths must also stay inside the workspace.",
             offset_description="Line number to start reading from (1-indexed)",
             limit_description="Maximum number of lines to read",
         ),
@@ -65,7 +65,7 @@ AGENT = Agent(
                 "lines, merge them into one edit instead of emitting overlapping edits. Do not include large "
                 "unchanged regions just to connect distant changes."
             ),
-            path_description="Path to the file to edit (relative or absolute)",
+            path_description="Path to the file to edit. Relative paths are resolved inside the workspace; absolute paths must also stay inside the workspace.",
             edits_description=(
                 "One or more targeted replacements. Each edit is matched against the original file, not "
                 "incrementally. Do not include overlapping or nested edits. If two changes touch the same "
@@ -79,7 +79,7 @@ AGENT = Agent(
         ),
         Write(
             tool_description="Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
-            path_description="Path to the file to write (relative or absolute)",
+            path_description="Path to the file to write. Relative paths are resolved inside the workspace; absolute paths must also stay inside the workspace.",
             content_description="Content to write to the file",
         ),
     ],

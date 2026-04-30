@@ -94,6 +94,7 @@ class _PatchOperation:
     path: str
     move_to: str | None = None
     lines: list[str] | None = None
+    hunks: list[list[str]] | None = None
 
 
 def create_apply_patch_tool(cwd: Path, spec: Tool) -> ToolDefinition:
@@ -141,19 +142,25 @@ def _parse_patch(patch: str) -> list[_PatchOperation]:
             path = header.removeprefix("*** Update File: ")
             index += 1
             move_to = None
-            body = []
+            hunks: list[list[str]] = []
+            body: list[str] = []
             if index < len(lines) - 1 and lines[index].startswith("*** Move to: "):
                 move_to = lines[index].removeprefix("*** Move to: ")
                 index += 1
             while index < len(lines) - 1 and not lines[index].startswith("*** "):
                 if lines[index].startswith("@@"):
+                    if body:
+                        hunks.append(body)
+                        body = []
                     index += 1
                     continue
                 if not lines[index] or lines[index][0] not in {" ", "-", "+"}:
                     raise ValueError(f"Update hunk lines must start with space, -, or +: {lines[index]}")
                 body.append(lines[index])
                 index += 1
-            operations.append(_PatchOperation("update", path, move_to=move_to, lines=body))
+            if body:
+                hunks.append(body)
+            operations.append(_PatchOperation("update", path, move_to=move_to, hunks=hunks))
             continue
         raise ValueError(f"Unknown patch header: {header}")
     if not operations:
@@ -182,7 +189,7 @@ def _apply_operation(cwd: Path, operation: _PatchOperation) -> tuple[str, dict[s
     if not path.exists():
         raise FileNotFoundError(f"File not found: {operation.path}")
     original = path.read_text(encoding="utf-8", errors="replace")
-    updated = _apply_update_lines(original, operation.lines or [], operation.path)
+    updated = _apply_update_hunks(original, operation.hunks or [], operation.path)
     target = resolve_to_cwd(operation.move_to, cwd) if operation.move_to else path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(updated, encoding="utf-8")
@@ -198,9 +205,16 @@ def _apply_operation(cwd: Path, operation: _PatchOperation) -> tuple[str, dict[s
     }
 
 
-def _apply_update_lines(content: str, patch_lines: list[str], path: str) -> str:
-    if not patch_lines:
+def _apply_update_hunks(content: str, hunks: list[list[str]], path: str) -> str:
+    if not hunks:
         return content
+    updated = content
+    for hunk in hunks:
+        updated = _apply_update_lines(updated, hunk, path)
+    return updated
+
+
+def _apply_update_lines(content: str, patch_lines: list[str], path: str) -> str:
     old_parts = []
     new_parts = []
     for line in patch_lines:

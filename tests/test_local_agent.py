@@ -18,6 +18,7 @@ from terminal_agent_data_gen.agent.compactors.default import (
     compact_conversation,
     convert_to_llm,
     estimate_context_tokens,
+    extract_file_ops_from_message,
     serialize_conversation,
 )
 from terminal_agent_data_gen.agent.compactors.codex import compact_conversation as codex_compact_conversation
@@ -70,6 +71,36 @@ def test_agent_run_environment_isolates_user_paths(tmp_path: Path) -> None:
         str(workspace / ".agent-python-userbase" / "bin"),
         str(workspace / ".agent-home" / ".local" / "bin"),
     ]
+
+
+def test_agent_run_environment_removes_host_secrets(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "PATH": "/usr/local/bin:/usr/bin",
+        "DEEPSEEK_API_KEY": "secret",
+        "OPENAI_TOKEN": "secret",
+        "AWS_SECRET_ACCESS_KEY": "secret",
+        "TERMINAL_AGENT_RECORDER_API_KEY": "record-only",
+    }
+
+    Agent._isolate_agent_user_environment(env, workspace)
+
+    assert "DEEPSEEK_API_KEY" not in env
+    assert "OPENAI_TOKEN" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert env["TERMINAL_AGENT_RECORDER_API_KEY"] == "record-only"
+
+
+def test_file_tools_reject_paths_outside_workspace(tmp_path: Path) -> None:
+    task = _task(tmp_path)
+    tools = {tool.name: tool for tool in AGENT.build_tool_definitions(task.workspace_dir)}
+
+    with pytest.raises(ValueError, match="Path escapes workspace"):
+        tools["read"].execute({"path": "../outside.txt"})
+    with pytest.raises(ValueError, match="Path escapes workspace"):
+        tools["write"].execute({"path": "../outside.txt", "content": "nope"})
 
 
 def test_agent_rollout_metadata_includes_resolved_agent_surface(tmp_path: Path) -> None:
@@ -253,6 +284,29 @@ def test_new_patch_and_replace_tool_implementations(tmp_path: Path) -> None:
     assert patch_result["content"][0]["text"] == "Updated created.txt"
     assert (task.workspace_dir / "created.txt").read_text(encoding="utf-8") == "one\nthree\n"
 
+    (task.workspace_dir / "multi.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    multi_hunk = tools["apply_patch"].execute(
+        {
+            "patch": "\n".join(
+                [
+                    "*** Begin Patch",
+                    "*** Update File: multi.txt",
+                    "@@",
+                    " one",
+                    "-two",
+                    "+TWO",
+                    "@@",
+                    " three",
+                    "-four",
+                    "+FOUR",
+                    "*** End Patch",
+                ]
+            )
+        }
+    )
+    assert multi_hunk["content"][0]["text"] == "Updated multi.txt"
+    assert (task.workspace_dir / "multi.txt").read_text(encoding="utf-8") == "one\nTWO\nthree\nFOUR\n"
+
 
 def test_terminus_json_plain_parser_matches_public_shape() -> None:
     parser = TerminusJSONPlainParser()
@@ -270,6 +324,15 @@ def test_terminus_json_plain_parser_matches_public_shape() -> None:
     assert result.is_task_complete is False
 
 
+def test_terminus_parser_rejects_bad_commands_even_when_complete() -> None:
+    parser = TerminusJSONPlainParser()
+
+    result = parser.parse_response('{"analysis":"done","plan":"finish","commands":[{"duration":0.1}],"task_complete":true}')
+
+    assert "missing required 'keystrokes'" in result.error
+    assert result.is_task_complete is False
+
+
 def test_terminus_2_harness_metadata_is_mono_tool(tmp_path: Path) -> None:
     config = AppConfig.defaults()
     config.agent.path = "terminal_agent_data_gen/agent/agents/terminus_2/__init__.py"
@@ -284,6 +347,60 @@ def test_terminus_2_harness_metadata_is_mono_tool(tmp_path: Path) -> None:
     assert metadata["tools_resolved"] == []
     assert metadata["max_turns"] == 3
     assert "Task Description:" in metadata["prompt_template"]
+
+
+def test_runtime_records_prepared_tool_arguments_and_kind(tmp_path: Path) -> None:
+    config = AppConfig.defaults()
+    task = _task(tmp_path)
+    runtime = Runtime(task, config, "http://127.0.0.1:9", tmp_path / "agent", tmp_path / "sessions")
+    try:
+        assistant = {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "toolCall",
+                    "id": "call_edit",
+                    "name": "edit",
+                    "arguments": {"path": "a.txt", "oldText": "old", "newText": "new"},
+                }
+            ],
+        }
+        normalized = runtime._normalize_assistant_tool_calls(assistant)
+    finally:
+        runtime.close()
+
+    block = normalized["content"][0]
+    assert block["toolKind"] == "edit"
+    assert block["arguments"] == {"path": "a.txt", "edits": [{"oldText": "old", "newText": "new"}]}
+
+
+def test_compactor_file_ops_use_tool_kind_for_aliases() -> None:
+    file_ops = {"read": set(), "written": set(), "edited": set()}
+    message = {
+        "role": "assistant",
+        "content": [
+            {"type": "toolCall", "name": "read_file", "toolKind": "read", "arguments": {"path": "src/a.py"}},
+            {
+                "type": "toolCall",
+                "name": "developer__edit_file",
+                "toolKind": "replace",
+                "arguments": {"file_path": "src/b.py", "old_string": "x", "new_string": "y"},
+            },
+            {"type": "toolCall", "name": "save_file", "toolKind": "write", "arguments": {"path": "src/c.py", "content": "c"}},
+            {
+                "type": "toolCall",
+                "name": "patch_file",
+                "toolKind": "apply_patch",
+                "arguments": {"patch": "*** Begin Patch\n*** Update File: src/d.py\n@@\n-old\n+new\n*** End Patch"},
+            },
+        ],
+    }
+
+    extract_file_ops_from_message(message, file_ops)
+
+    assert file_ops["read"] == {"src/a.py"}
+    assert file_ops["written"] == {"src/c.py"}
+    assert file_ops["edited"] == {"src/b.py", "src/d.py"}
 
 
 def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> None:
@@ -318,6 +435,7 @@ def test_agent_chat_payload_matches_default_model_surface(tmp_path: Path) -> Non
     assert "{guidelines}" not in system
     assert [tool["function"]["name"] for tool in payload["tools"]] == ["read", "bash", "edit", "write"]
     assert payload["tools"][0]["function"]["description"].startswith("Read the contents of a file.")
+    assert payload["parallel_tool_calls"] is False
 
 
 def test_config_allowed_tools_filters_default_tool_list(tmp_path: Path) -> None:

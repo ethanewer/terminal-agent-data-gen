@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
+import copy
 import json
 import sys
 import uuid
@@ -87,6 +87,7 @@ class Runtime:
                 self._emit({"type": "turn_start"})
             first_inner = False
             assistant = self._chat_assistant(self.messages, self.system_prompt, self.tools)
+            assistant = self._normalize_assistant_tool_calls(assistant)
             self._append_message(assistant, emit=True)
             self.last_assistant_message = assistant
             if assistant.get("stopReason") in {"error", "aborted"}:
@@ -196,7 +197,29 @@ class Runtime:
             payload["reasoning_effort"] = map_deepseek_reasoning_effort(self.config.model.reasoning_effort)
         else:
             payload["thinking"] = {"type": "disabled"}
+        if tools:
+            payload["parallel_tool_calls"] = False
         return payload
+
+    def _normalize_assistant_tool_calls(self, assistant: dict[str, Any]) -> dict[str, Any]:
+        if not any(block.get("type") == "toolCall" for block in assistant.get("content", [])):
+            return assistant
+        normalized = copy.deepcopy(assistant)
+        tool_by_name = {tool.name: tool for tool in self.tools}
+        for block in normalized.get("content", []):
+            if block.get("type") != "toolCall":
+                continue
+            tool = tool_by_name.get(block.get("name"))
+            if not tool:
+                continue
+            block["toolKind"] = tool.label
+            args = block.get("arguments", {})
+            if tool.prepare_arguments:
+                try:
+                    block["arguments"] = tool.prepare_arguments(args)
+                except Exception:
+                    block["arguments"] = args
+        return normalized
 
     def _execute_tool_batch(self, assistant: dict[str, Any], tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
         tool_by_name = {tool.name: tool for tool in self.tools}
@@ -246,13 +269,10 @@ class Runtime:
                 return tool_call["id"], create_error_tool_result(str(exc)), True, tool_call
 
         pending = [item for item in prepared if item[3] is None and item[1] is not None]
-        if pending:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(pending)) as executor:
-                future_to_call = {executor.submit(execute_one, item): item[0] for item in pending}
-                for future in concurrent.futures.as_completed(future_to_call):
-                    call_id, result, is_error, call = future.result()
-                    finalized[call_id] = (result, is_error)
-                    self._emit_tool_execution_end(call, result, is_error)
+        for item in pending:
+            call_id, result, is_error, call = execute_one(item)
+            finalized[call_id] = (result, is_error)
+            self._emit_tool_execution_end(call, result, is_error)
 
         tool_result_messages: list[dict[str, Any]] = []
         for tool_call, _tool, _args, _immediate_result in prepared:

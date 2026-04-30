@@ -4,6 +4,7 @@ import copy
 import hashlib
 import importlib
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -29,6 +30,11 @@ from .tools import (
 
 
 CompactorFunction = Callable[[list[dict[str, Any]], Any], list[dict[str, Any]] | None]
+SENSITIVE_ENV_NAME_RE = re.compile(
+    r"(API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|OPENAI|DEEPSEEK|ANTHROPIC|"
+    r"AWS_|AWS[A-Z0-9_]*KEY|AZURE|GOOGLE|GCP|HF_TOKEN|HUGGINGFACE)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -175,6 +181,7 @@ class Agent:
         repo_root = str(Path(__file__).resolve().parents[2])
         env["PYTHONPATH"] = repo_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         env["TERMINAL_AGENT_CONFIG_DIR"] = str(agent_config_dir)
+        env["TERMINAL_AGENT_OUTPUT_DIR"] = str(rollout_dir / "artifacts")
         env["TERMINAL_AGENT_TELEMETRY"] = "0"
         env["TERMINAL_AGENT_RECORDER_API_KEY"] = "record-only"
         self._isolate_agent_user_environment(env, task.workspace_dir)
@@ -304,6 +311,12 @@ class Agent:
 
     @staticmethod
     def _isolate_agent_user_environment(env: dict[str, str], workspace_dir: Path) -> None:
+        for key in list(env):
+            if key == "TERMINAL_AGENT_RECORDER_API_KEY":
+                continue
+            if SENSITIVE_ENV_NAME_RE.search(key):
+                env.pop(key, None)
+
         home = workspace_dir / ".agent-home"
         user_base = workspace_dir / ".agent-python-userbase"
         cache = workspace_dir / ".agent-cache"

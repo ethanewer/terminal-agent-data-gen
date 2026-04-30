@@ -1,8 +1,9 @@
-"""Diverse local agent definitions.
+"""Diverse local function-calling agent definitions.
 
-Every module in this package is path-loadable with config ``agent.path``.
-Most variants are prompt/tool-surface definitions for the shared local
-function-calling runtime. ``terminus_2.py`` exports a custom tmux-style harness.
+The generated variant modules in this package are path-loadable with config
+``agent.path``. Support modules such as ``surfaces.py`` and ``__init__.py`` are
+not standalone agents. The Terminus-2 tmux harness lives in the sibling
+``terminal_agent_data_gen.agent.agents.terminus_2`` package.
 """
 
 from __future__ import annotations

@@ -36,6 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-verify", action="store_true", help="Skip task verifier after each rollout")
     run.add_argument("--smoke", action="store_true", help="Run the small debugging profile: 8 verified tasks at concurrency 8")
     run.add_argument("--dry-run", action="store_true", help="Prepare tasks and metadata without calling the harness/API")
+    run.add_argument("--no-agent-preflight", action="store_true", help="Skip static agent metadata audit before generation")
 
     inspect = subparsers.add_parser("inspect-config", help="Print the resolved config")
     inspect.add_argument("--config", type=Path, help="Path to TOML or JSON config")
@@ -99,6 +100,8 @@ def main(argv: list[str] | None = None) -> None:
         config.run.verify = True
     if getattr(args, "no_verify", False):
         config.run.verify = False
+    if getattr(args, "no_agent_preflight", False):
+        config.run.agent_preflight = False
 
     if args.command == "inspect-config":
         print(json.dumps(config.to_dict(), indent=2, sort_keys=True))
